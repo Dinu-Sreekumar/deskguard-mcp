@@ -1,0 +1,55 @@
+"""Shared primitives for DeskGuard-MCP."""
+
+from shared.config import DeskGuardSettings, config_dir, data_dir, ensure_dirs, load_settings, state_dir
+from shared.db import AuditStore, ChainVerificationResult, init_state_db, init_telemetry_db
+from shared.sanitize import sanitize_text, sanitize_value, wrap_untrusted
+from shared.schemas import (
+    ActionExecutionResult,
+    ActionType,
+    AuditDecision,
+    AuditEntry,
+    CitationClaim,
+    ErrorDetail,
+    ErrorEnvelope,
+    EvidenceEnvelope,
+    HealthResponse,
+    IncidentReport,
+    MRTRChallenge,
+    MRTRChallengeData,
+    canonical_json,
+    new_id,
+    sha256_prefixed,
+    utc_now_iso,
+)
+
+__all__ = [
+    "ActionExecutionResult",
+    "ActionType",
+    "AuditDecision",
+    "AuditEntry",
+    "AuditStore",
+    "ChainVerificationResult",
+    "CitationClaim",
+    "ErrorDetail",
+    "ErrorEnvelope",
+    "EvidenceEnvelope",
+    "HealthResponse",
+    "IncidentReport",
+    "MRTRChallenge",
+    "MRTRChallengeData",
+    "DeskGuardSettings",
+    "canonical_json",
+    "config_dir",
+    "data_dir",
+    "ensure_dirs",
+    "init_state_db",
+    "init_telemetry_db",
+    "load_settings",
+    "new_id",
+    "sanitize_text",
+    "sanitize_value",
+    "sha256_prefixed",
+    "state_dir",
+    "utc_now_iso",
+    "wrap_untrusted",
+]
