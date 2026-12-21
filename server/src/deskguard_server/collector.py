@@ -11,9 +11,10 @@ from typing import Any
 
 import psutil
 
-from deskguard_server.devdesk_bridge import read_workpulse_snapshot
-from shared.config import load_settings
+from shared.config import DeskGuardSettings, load_settings
 from shared.db import init_telemetry_db
+from shared.devdesk_client import fetch_netwatch_ports, fetch_workpulse_active_sprint
+from shared.sanitize import sanitize_text
 from shared.schemas import utc_now_iso
 
 SUSPICIOUS_PORTS = frozenset({4444, 5555, 1337, 31337, 6667, 9001})
@@ -117,7 +118,107 @@ def seed_demo_telemetry(db_path: Path) -> int:
     return _insert_events(db_path, DEMO_EVENTS)
 
 
-def collect_once(db_path: Path, *, devdesk_sync: bool = False, workpulse_db: Path | None = None) -> int:
+def sync_devdesk_telemetry(
+    db_path: Path,
+    *,
+    settings: DeskGuardSettings | None = None,
+    workpulse_db: Path | None = None,
+) -> tuple[int, str]:
+    """Poll DevDesk NetWatch (and optional WorkPulse sprint) and ingest into telemetry.db.
+
+    Returns (rows_synced, status_message). Never raises on offline daemons or SSRF errors.
+    """
+    cfg = settings or load_settings()
+    timeout_ms = max(50, int(getattr(cfg, "devdesk_timeout_ms", cfg.netwatch_timeout_ms)))
+    events: list[dict[str, Any]] = []
+    notes: list[str] = []
+    netwatch_ok = False
+    workpulse_session: dict[str, Any] | None = None
+
+    try:
+        nw = fetch_netwatch_ports(base_url=cfg.netwatch_url, timeout_ms=timeout_ms)
+        if nw.get("available"):
+            netwatch_ok = True
+            for item in nw.get("ports", []):
+                if not isinstance(item, dict):
+                    continue
+                port_raw = item.get("port")
+                port_num = int(port_raw) if isinstance(port_raw, int) else None
+                pid_raw = item.get("pid")
+                pid_num = int(pid_raw) if isinstance(pid_raw, int) else None
+                ip_val = item.get("ip")
+                proc_name = sanitize_text(str(item.get("process_name") or "unknown"), max_length=128)
+                sev = "HIGH" if port_num in SUSPICIOUS_PORTS else "INFO"
+                events.append(
+                    {
+                        "source": "devdesk:netwatch",
+                        "severity": sev,
+                        "pid": pid_num,
+                        "src_ip": str(ip_val) if ip_val is not None else None,
+                        "dst_port": port_num,
+                        "raw_message": sanitize_text(
+                            f"devdesk netwatch LISTEN {ip_val}:{port_num} pid={pid_num} proc={proc_name}",
+                            max_length=500,
+                        ),
+                        "parsed_json": {
+                            "origin": "devdesk:netwatch",
+                            "process": proc_name,
+                            "user": item.get("process_user"),
+                            "in_use": bool(item.get("in_use", True)),
+                        },
+                    }
+                )
+        else:
+            notes.append(f"netwatch offline ({nw.get('reason', 'unreachable')})")
+    except ValueError as exc:
+        notes.append(f"netwatch rejected ({sanitize_text(str(exc), max_length=120)})")
+
+    target_wp_db = workpulse_db if workpulse_db is not None else cfg.devdesk_workpulse_db
+    try:
+        wp = fetch_workpulse_active_sprint(
+            base_url=getattr(cfg, "workpulse_url", None),
+            db_path=target_wp_db,
+            timeout_ms=timeout_ms,
+        )
+        if wp.get("available") and isinstance(wp.get("session"), dict):
+            workpulse_session = wp["session"]
+            events.append(
+                {
+                    "source": "devdesk:workpulse",
+                    "severity": "INFO",
+                    "raw_message": sanitize_text(
+                        f"workpulse active sprint: {workpulse_session.get('title', 'untitled')} "
+                        f"(id={workpulse_session.get('id')})",
+                        max_length=500,
+                    ),
+                    "parsed_json": {
+                        "origin": wp.get("source", "devdesk:workpulse"),
+                        "session_id": workpulse_session.get("id"),
+                        "title": workpulse_session.get("title"),
+                        "metadata": workpulse_session.get("metadata", {}),
+                    },
+                }
+            )
+    except ValueError as exc:
+        notes.append(f"workpulse rejected ({sanitize_text(str(exc), max_length=120)})")
+
+    if not events:
+        if netwatch_ok or workpulse_session is not None:
+            return 0, "synced 0 rows"
+        detail = "; ".join(notes) if notes else "daemon offline"
+        return 0, f"skipped: {detail}"
+
+    count = _insert_events(db_path, events)
+    return count, f"synced {count} rows"
+
+
+def collect_once(
+    db_path: Path,
+    *,
+    devdesk_sync: bool = False,
+    workpulse_db: Path | None = None,
+    settings: DeskGuardSettings | None = None,
+) -> int:
     events: list[dict[str, Any]] = []
     # Network sockets snapshot (gracefully handles restricted /proc)
     try:
@@ -159,26 +260,30 @@ def collect_once(db_path: Path, *, devdesk_sync: bool = False, workpulse_db: Pat
     except Exception:
         pass
 
-    if devdesk_sync and workpulse_db:
-        for snap in read_workpulse_snapshot(workpulse_db, limit=10):
-            events.append(
-                {
-                    "source": "workpulse",
-                    "severity": "INFO",
-                    "raw_message": f"workpulse snapshot: {json.dumps(snap, default=str)[:500]}",
-                    "parsed_json": {"origin": "devdesk_workpulse"},
-                }
-            )
+    total = _insert_events(db_path, events) if events else 0
 
-    if not events:
-        return 0
-    return _insert_events(db_path, events)
+    if devdesk_sync:
+        synced, status_msg = sync_devdesk_telemetry(
+            db_path,
+            settings=settings,
+            workpulse_db=workpulse_db,
+        )
+        total += synced
+        print(f"DevDesk sync: {status_msg}")
+
+    return total
 
 
 def collector_main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="DeskGuard-MCP telemetry collector")
     parser.add_argument("--interval", type=int, default=5, help="Collection interval in seconds")
-    parser.add_argument("--devdesk-sync", action="store_true", help="Mirror DevDesk workpulse.db")
+    parser.add_argument(
+        "--sync-devdesk",
+        "--devdesk-sync",
+        dest="sync_devdesk",
+        action="store_true",
+        help="Poll DevDesk NetWatch (and optional WorkPulse sprint) into telemetry.db",
+    )
     parser.add_argument("--seed-demo", action="store_true", help="Seed demo SOC telemetry and exit")
     parser.add_argument("--once", action="store_true", help="Run a single collection cycle and exit")
     args = parser.parse_args(argv)
@@ -191,10 +296,19 @@ def collector_main(argv: list[str] | None = None) -> None:
     if args.once:
         count = collect_once(
             settings.telemetry_db_path,
-            devdesk_sync=args.devdesk_sync,
+            devdesk_sync=args.sync_devdesk,
             workpulse_db=settings.devdesk_workpulse_db,
+            settings=settings,
         )
         print(f"Collected {count} telemetry events into {settings.telemetry_db_path}")
+        return
+    if args.sync_devdesk:
+        count, status_msg = sync_devdesk_telemetry(
+            settings.telemetry_db_path,
+            settings=settings,
+            workpulse_db=settings.devdesk_workpulse_db,
+        )
+        print(f"DevDesk sync: {status_msg} ({settings.telemetry_db_path})")
         return
 
     print(f"Starting deskguard-collect (interval={args.interval}s, db={settings.telemetry_db_path})")
@@ -202,8 +316,9 @@ def collector_main(argv: list[str] | None = None) -> None:
         try:
             collect_once(
                 settings.telemetry_db_path,
-                devdesk_sync=args.devdesk_sync,
+                devdesk_sync=args.sync_devdesk,
                 workpulse_db=settings.devdesk_workpulse_db,
+                settings=settings,
             )
             time.sleep(max(1, args.interval))
         except KeyboardInterrupt:

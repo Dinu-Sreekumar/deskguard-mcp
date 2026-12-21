@@ -119,7 +119,10 @@ class DeskGuardSettings(BaseModel):
     max_calls_per_role: int = 6
 
     # Optional DevDesk integration
-    netwatch_url: str = "http://127.0.0.1:8766/api/v1/scan"
+    netwatch_url: str = "http://127.0.0.1:8766"
+    vault_url: str = "http://127.0.0.1:8765"
+    workpulse_url: str | None = None
+    devdesk_timeout_ms: int = 300
     netwatch_timeout_ms: int = 300
     devdesk_workpulse_db: Path | None = None
 
@@ -202,6 +205,13 @@ def load_settings(**overrides) -> DeskGuardSettings:
         svc_allow = []
 
     workpulse_raw = os.environ.get("DESKGUARD_DEVDESK_WORKPULSE_DB", "").strip()
+    timeout_raw = (
+        os.environ.get("DESKGUARD_DEVDESK_TIMEOUT_MS")
+        or os.environ.get("DESKGUARD_NETWATCH_TIMEOUT_MS")
+        or "300"
+    )
+    timeout_ms = max(50, int(timeout_raw.strip()))
+    workpulse_url_raw = os.environ.get("DESKGUARD_WORKPULSE_URL", "").strip()
 
     kwargs: dict = {
         "host": os.environ.get("DESKGUARD_HOST", "127.0.0.1"),
@@ -217,8 +227,11 @@ def load_settings(**overrides) -> DeskGuardSettings:
         "mrtr_ttl_seconds": int(os.environ.get("DESKGUARD_MRTR_TTL_SECONDS", "300")),
         "sql_timeout_ms": int(os.environ.get("DESKGUARD_SQL_TIMEOUT_MS", "500")),
         "service_allowlist": [str(s) for s in svc_allow],
-        "netwatch_url": os.environ.get("DESKGUARD_NETWATCH_URL", "http://127.0.0.1:8766/api/v1/scan"),
-        "netwatch_timeout_ms": int(os.environ.get("DESKGUARD_NETWATCH_TIMEOUT_MS", "300")),
+        "netwatch_url": os.environ.get("DESKGUARD_NETWATCH_URL", "http://127.0.0.1:8766"),
+        "vault_url": os.environ.get("DESKGUARD_VAULT_URL", "http://127.0.0.1:8765"),
+        "workpulse_url": workpulse_url_raw or None,
+        "devdesk_timeout_ms": timeout_ms,
+        "netwatch_timeout_ms": timeout_ms,
         "devdesk_workpulse_db": Path(workpulse_raw).expanduser() if workpulse_raw else None,
         "llm_provider": os.environ.get("DESKGUARD_LLM_PROVIDER", "mock"),
         "llm_base_url": os.environ.get("DESKGUARD_LLM_BASE_URL", "http://127.0.0.1:11434/v1"),

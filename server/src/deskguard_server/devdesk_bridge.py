@@ -1,4 +1,4 @@
-"""Optional fail-silent bridge to DevDesk (NetWatch :8766 and workpulse.db RO)."""
+"""Optional fail-silent bridge to DevDesk (NetWatch :8766, Vault :8765, WorkPulse DB)."""
 
 from __future__ import annotations
 
@@ -6,12 +6,71 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-import httpx
+import psutil
 
 from shared.config import DeskGuardSettings
 from shared.db import AuditStore
-from shared.sanitize import sanitize_value, wrap_untrusted
-from shared.schemas import EvidenceEnvelope, new_id, sha256_prefixed
+from shared.devdesk_client import (
+    fetch_netwatch_ports,
+    fetch_workpulse_active_sprint,
+)
+from shared.sanitize import sanitize_text, sanitize_value, wrap_untrusted
+from shared.schemas import AuditDecision, EvidenceEnvelope, new_id, sha256_prefixed
+
+_MAX_ROWS = 200
+
+
+def _local_procfs_snapshot(*, port: int | None = None, limit: int = _MAX_ROWS) -> list[dict[str, Any]]:
+    """Fallback local socket snapshot via psutil/procfs when NetWatch is offline."""
+    rows: list[dict[str, Any]] = []
+    try:
+        conns = psutil.net_connections(kind="inet")
+    except Exception:
+        return rows
+
+    for conn in conns:
+        if len(rows) >= limit:
+            break
+        laddr_ip = conn.laddr.ip if conn.laddr else None
+        laddr_port = conn.laddr.port if conn.laddr else None
+        raddr_ip = conn.raddr.ip if conn.raddr else None
+        raddr_port = conn.raddr.port if conn.raddr else None
+        match_port = laddr_port if laddr_port is not None else raddr_port
+        if port is not None and laddr_port != port and raddr_port != port:
+            continue
+
+        proc_name: str | None = None
+        proc_user: str | None = None
+        if conn.pid:
+            try:
+                proc = psutil.Process(conn.pid)
+                proc_name = proc.name()
+                proc_user = proc.username()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                proc_name = "restricted"
+
+        raw_msg = (
+            f"local socket status={conn.status} laddr={laddr_ip}:{laddr_port} "
+            f"raddr={raddr_ip}:{raddr_port} pid={conn.pid}"
+        )
+        rows.append(
+            sanitize_value(
+                {
+                    "port": match_port,
+                    "ip": laddr_ip,
+                    "remote_ip": raddr_ip,
+                    "remote_port": raddr_port,
+                    "status": conn.status,
+                    "pid": conn.pid,
+                    "process_name": proc_name,
+                    "process_user": proc_user,
+                    "in_use": True,
+                    "raw_message": wrap_untrusted(raw_msg),
+                },
+                wrap_strings=False,
+            )
+        )
+    return rows
 
 
 def fetch_netwatch_snapshot(
@@ -22,36 +81,82 @@ def fetch_netwatch_snapshot(
     port: int | None = None,
     actor: str = "agent:forensics",
 ) -> EvidenceEnvelope:
-    """300ms fail-silent HTTP GET to DevDesk NetWatch (:8766/api/v1/scan)."""
-    timeout_s = max(0.05, settings.netwatch_timeout_ms / 1000.0)
-    params = {"port": str(port)} if port is not None else {}
+    """Prefer live DevDesk NetWatch (:8766), falling back cleanly to local procfs."""
+    timeout_ms = max(50, int(getattr(settings, "devdesk_timeout_ms", settings.netwatch_timeout_ms)))
     rows: list[dict[str, Any]] = []
-    source = "netwatch:unavailable"
+    source = "local:procfs"
     tainted = False
+    audit_decision: AuditDecision = "ALLOWED"
+    netwatch_status: dict[str, Any] = {"available": False}
+    ssrf_blocked = False
 
     try:
-        resp = httpx.get(settings.netwatch_url, params=params, timeout=timeout_s)
-        if resp.status_code == 200:
-            payload = resp.json()
-            raw_items = payload.get("sockets", payload) if isinstance(payload, dict) else payload
-            if isinstance(raw_items, list):
-                for item in raw_items[:200]:
-                    if isinstance(item, dict):
-                        cleaned = sanitize_value(item, wrap_strings=False)
-                        if "raw_message" in cleaned and isinstance(cleaned["raw_message"], str):
-                            cleaned["raw_message"] = wrap_untrusted(cleaned["raw_message"])
-                        rows.append(cleaned)
-                source = "netwatch:api"
-                tainted = bool(rows)
-            elif isinstance(raw_items, dict):
-                rows.append(sanitize_value(raw_items, wrap_strings=False))
-                source = "netwatch:api"
-                tainted = True
-    except Exception:
-        # Strict fail-silent per spec when DevDesk NetWatch is offline
-        rows = []
-        source = "netwatch:unavailable"
-        tainted = False
+        nw = fetch_netwatch_ports(
+            base_url=settings.netwatch_url,
+            port=port,
+            timeout_ms=timeout_ms,
+        )
+    except ValueError as exc:
+        nw = {"available": False, "reason": f"ssrf_blocked: {sanitize_text(str(exc), max_length=160)}", "ports": []}
+        ssrf_blocked = True
+        audit_decision = "DENIED"
+
+    if nw.get("available"):
+        raw_ports = nw.get("ports", [])
+        if isinstance(raw_ports, list):
+            for item in raw_ports[:_MAX_ROWS]:
+                if not isinstance(item, dict):
+                    continue
+                cleaned = sanitize_value(item, wrap_strings=False)
+                raw_msg = (
+                    f"netwatch port={cleaned.get('port')} ip={cleaned.get('ip')} "
+                    f"in_use={cleaned.get('in_use')} pid={cleaned.get('pid')} "
+                    f"proc={cleaned.get('process_name')}"
+                )
+                cleaned["raw_message"] = wrap_untrusted(raw_msg)
+                rows.append(cleaned)
+        source = "devdesk:netwatch"
+        tainted = bool(rows)
+        netwatch_status = {
+            "available": True,
+            "source": "devdesk:netwatch",
+            "rows": len(rows),
+        }
+    else:
+        netwatch_status = {
+            "available": False,
+            "reason": str(nw.get("reason", "offline")),
+            "fallback": "local:procfs",
+        }
+        rows = _local_procfs_snapshot(port=port, limit=_MAX_ROWS)
+        source = "local:procfs"
+        tainted = bool(rows)
+
+    workpulse_status: dict[str, Any]
+    try:
+        wp = fetch_workpulse_active_sprint(
+            base_url=getattr(settings, "workpulse_url", None),
+            db_path=settings.devdesk_workpulse_db,
+            timeout_ms=timeout_ms,
+        )
+        session = wp.get("session")
+        workpulse_status = {
+            "available": bool(wp.get("available")),
+            "source": wp.get("source"),
+            "active_sprint": session.get("title") if isinstance(session, dict) else None,
+        }
+        if not wp.get("available"):
+            workpulse_status["reason"] = str(wp.get("reason", "offline"))
+    except ValueError as exc:
+        workpulse_status = {
+            "available": False,
+            "reason": f"ssrf_blocked: {sanitize_text(str(exc), max_length=160)}",
+        }
+
+    devdesk_status = {
+        "netwatch": netwatch_status,
+        "workpulse": workpulse_status,
+    }
 
     evidence_id = new_id("ev")
     envelope = EvidenceEnvelope(
@@ -62,6 +167,8 @@ def fetch_netwatch_snapshot(
         tainted=tainted,
         taint_fields=["raw_message"] if tainted else [],
         rows=rows,
+        truncated=len(rows) >= _MAX_ROWS,
+        devdesk_status=devdesk_status,
     )
     audit_store.record_evidence(envelope)
     audit_store.append(
@@ -69,9 +176,14 @@ def fetch_netwatch_snapshot(
         evidence_id=evidence_id,
         tool_name="netwatch_snapshot",
         actor=actor,
-        decision="ALLOWED",
+        decision=audit_decision,
         tainted_context=tainted,
-        details={"source": source, "rows": len(rows)},
+        details={
+            "source": source,
+            "rows": len(rows),
+            "devdesk_live": bool(netwatch_status.get("available")),
+            "ssrf_blocked": ssrf_blocked,
+        },
     )
     return envelope
 

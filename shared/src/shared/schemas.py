@@ -73,6 +73,7 @@ class EvidenceEnvelope(BaseModel):
     taint_fields: list[str] = Field(default_factory=list)
     rows: list[dict[str, Any]] = Field(default_factory=list)
     truncated: bool = False
+    devdesk_status: dict[str, Any] | None = None
     created_at: str = Field(default_factory=utc_now_iso)
 
 
