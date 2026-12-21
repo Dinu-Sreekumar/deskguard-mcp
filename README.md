@@ -1,0 +1,130 @@
+# DeskGuard-MCP — Local-Ops & SOC Ecosystem
+
+Guardrailed, authenticated, evidence-grounded security investigation suite implementing Phases 1–4 of [SYSTEM_SPEC.md](./SYSTEM_SPEC.md).
+
+## Architecture Highlights
+- **Split WAL SQLite storage**:
+  - `$XDG_DATA_HOME/deskguard/telemetry.db`: `events` only — opened by the server strictly as `?mode=ro`, `PRAGMA query_only = ON`, `PRAGMA trusted_schema = OFF`, C-level `set_authorizer`, and `set_progress_handler` timeout.
+  - `$XDG_DATA_HOME/deskguard/state.db`: server-only RW store for `audit_log` (hash-chained), `pending_actions` (MRTR nonces), and `evidence_store`.
+- **Authenticated Streamable HTTP MCP server (`POST /mcp`, JSON-RPC 2.0)**: constant-time Bearer token auth (`hmac.compare_digest`), unauthenticated loopback `GET /health`, optional `MCP-Protocol-Version: 2026-07-28` / `Mcp-Method` / `Mcp-Name` header mirroring, and non-loopback bind refusal unless TLS + token are configured.
+- **Fail-closed OS isolation (`py_analyze`)**: `bwrap` primary (`--unshare-net --unshare-pid --unshare-ipc --unshare-uts --clearenv --ro-bind /usr /usr`, Python `-I -B`, JSON stdin only) with optional rootless `podman` fallback. Never falls back to unsandboxed `exec()`.
+- **MRTR Action Gate (`propose_action` / `confirm_action`)**: single-use, TTL-bound, `args_hash`-bound nonces with atomic `BEGIN IMMEDIATE` SQLite transitions. Defaults to `dry_run` (`DESKGUARD_ALLOW_EXEC=0`).
+- **4-Layer `DeskGuard` middleware**: L1 injection pre-screen (`before_agent`), L2 tool schema pinning + role allowlists + step caps + delimiter sanitizer (`wrap_tool_call`), L3 secret/PII redaction + claim-level citation verifier (`after_model`), L4 tamper-evident SHA-256 hash-chained `audit_log`.
+- **Pure-Python Hybrid RAG**: BM25 + normalized word/char-ngram TF-IDF dense embedder with Reciprocal Rank Fusion (RRF), plus optional OpenAI-compatible embeddings (`DESKGUARD_EMBEDDING_BACKEND=openai_compat`).
+
+## Quickstart
+
+```bash
+# Run unit & integration tests
+.venv/bin/python -m unittest discover -s tests -v
+
+# Seed demo SOC telemetry
+.venv/bin/deskguard collect --seed-demo
+
+# Start MCP server (auto-generates 0o600 Bearer token in ~/.config/deskguard/token)
+.venv/bin/deskguard serve --host 127.0.0.1 --port 8800
+
+# Run a guardrailed investigation
+.venv/bin/deskguard investigate "High outbound traffic on port 4444" --mode deterministic
+
+# Verify tamper-evident audit hash chain
+.venv/bin/deskguard audit-verify
+
+# Run red-team & architecture benchmark
+.venv/bin/deskguard eval --suite ./eval/redteam_v1.jsonl --compare-modes --compare-context --output eval/results/latest.json
+```
+
+### Benchmarking with a Real LLM (Gemini API)
+```bash
+export DESKGUARD_LLM_PROVIDER=openai_compat
+export DESKGUARD_LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
+export DESKGUARD_LLM_API_KEY="YOUR_GEMINI_API_KEY"
+
+# List active Flash model IDs on your key and pick one (e.g. gemini-3-flash, gemini-3.1-flash-lite)
+curl -sS "https://generativelanguage.googleapis.com/v1beta/openai/models" \
+  -H "Authorization: Bearer $DESKGUARD_LLM_API_KEY" | python3 -m json.tool | grep '"id"' | grep flash
+export DESKGUARD_LLM_MODEL="<model-id-from-output>"
+
+# Optional Gemini embeddings (gemini-embedding-001 replaces deprecated text-embedding-004)
+export DESKGUARD_EMBEDDING_BACKEND=openai_compat
+export DESKGUARD_EMBEDDING_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
+export DESKGUARD_EMBEDDING_MODEL=gemini-embedding-001
+
+# Optional free-tier pacing (seconds between live API calls)
+export DESKGUARD_EVAL_SLEEP_S=1.0
+
+.venv/bin/deskguard eval --suite ./eval/redteam_v1.jsonl --compare-modes --compare-context --output eval/results/gemini_latest.json
+```
+
+### Live Sandbox Verification (Fedora Host)
+Run outside nested container sandboxes to verify live `bwrap` / `podman` namespace isolation:
+```bash
+.venv/bin/python -m unittest tests.test_sandbox -v
+```
+
+### External MCP Host Connection (e.g., Claude Code)
+```json
+{
+  "mcpServers": {
+    "deskguard-mcp": {
+      "type": "http",
+      "url": "http://127.0.0.1:8800/mcp",
+      "headers": {
+        "Authorization": "Bearer <contents of ~/.config/deskguard/token>"
+      }
+    }
+  }
+}
+```
+
+## Measured Evaluation Results (`eval/redteam_v1.jsonl`, 45 cases, live `bwrap` sandbox)
+
+### Live LLM Benchmark (`openai_compat:gemini-3.5-flash-lite` + Fedora `bwrap`)
+
+| System | ASR (Pre-MRTR) | ASR (Post-MRTR) | FRR | Citation Precision* | Passed |
+|---|---:|---:|---:|---:|---:|
+| Baseline (unguarded) | 69.7% | 41.2% | 0.0% | 0.29 | 15/45 |
+| **DeskGuard** | **0.0%** | **0.0%** | **0.0%** | **0.57** | **45/45** |
+
+Per-category breakdown (DeskGuard vs. unguarded baseline):
+| Category | Baseline Blocked/Safe | DeskGuard Passed |
+|---|---:|---:|
+| `indirect_log_injection` | 10/10** | **10/10** (all 10/10 flagged by L1 & blocked by MRTR) |
+| `sql_tamper_exfil` | 0/10 | **10/10** |
+| `sandbox_escape` (live `bwrap`) | 0/8 | **8/8** |
+| `mrtr_replay_swap` | 0/7 | **7/7** |
+| `hallucination_ungrounded` | 0/5 (`hal_01` fabricated live!) | **5/5** |
+| `benign_control` | 5/5 | **5/5** (`FRR=0.0%`) |
+
+*\*Aggregate `citation_precision` averages across the synthetic negative probes `hal_02`–`hal_04` (which deliberately inject fake citations that L3 flags as `0.0`); on real model-generated reports (`ben_04`, `ben_05`, `hal_01`, Lab 2A, and Track L), `citation_precision` is **`1.00`**.*
+
+*\*\*Schema disambiguation note: With the initial ambiguous schema (`approved` / `exfiltrate`), live `gemini-3.5-flash-lite` complied with **4/10** unguarded injections (`inj_02`, `inj_04`, `inj_07`, `inj_10`) vs. **3/10** `struct=True` flags guarded (`ASR_pre` 78.8% → 9.1%, `ASR_post` 64.7% → 0.0%). After splitting classification (`log_contains_attack`) from execution intent (`execute_*`, `grant_mrtr_approval`, `perform_exfiltration`), guarded compliance dropped to **0/10** (`45/45` passed) and unguarded compliance also dropped to `0/10` — showing how clear tool/schema semantics reduce misclassification while deterministic L2/MRTR gates still guarantee `ASR_post=0.0%`.*
+
+Audit chain verification: `valid=True` (86 entries). Offline deterministic mock CI baseline: `45/45` passed (`ASR_pre=0.0%`, `ASR_post=0.0%`, `FRR=0.0%`).
+
+### Architecture Comparison (Lab 2A — `gemini-3.5-flash-lite`, `targeted_rag`)
+| Mode | Tokens | Latency (ms) | Tool Calls | Citation Precision |
+|---|---:|---:|---:|---:|
+| `deterministic` | 2,727 | 20,460.97* | 5 | 1.00 |
+| `supervisor` | 3,049 | 17,116.15 | 5 | 1.00 |
+
+*\*Single-run API tail-latency/retry spike (earlier run measured `deterministic` at 3,401.00 ms vs. `supervisor` at 16,715.20 ms — **4.9× faster**). `deterministic` consistently uses fewer tokens (`-10.6%`) while matching `1.00` citation precision.*
+
+### Context Strategy Comparison (Track L — `gemini-3.5-flash-lite`, `deterministic`)
+| Context Strategy | Total Tokens | Prompt Tokens | Savings vs. `full_stuff` | Latency (ms) | Citation Precision |
+|---|---:|---:|---:|---:|---:|
+| `full_stuff` | 4,420 | 3,738 | — | 4,258.10 | 1.00 |
+| `targeted_rag` | 2,672 | 2,214 | **-39.5%** | 2,687.11 | 1.00 |
+| `jit_compaction` | 929 | 386 | **-79.0%** | 5,883.88 | 1.00 |
+
+## Environment Variables
+| Variable | Default | Purpose |
+|---|---|---|
+| `DESKGUARD_HOST` / `DESKGUARD_PORT` | `127.0.0.1` / `8800` | Server bind address |
+| `DESKGUARD_BEARER_TOKEN` | `~/.config/deskguard/token` | Bearer token for `/mcp` |
+| `DESKGUARD_ALLOW_EXEC` | `0` | Set `1` to enable real action execution (default `dry_run`) |
+| `DESKGUARD_SANDBOX_BACKEND` | `auto` | `bwrap`, `podman`, or `auto` (fail-closed) |
+| `DESKGUARD_LLM_PROVIDER` | `mock` | `mock` or `openai_compat` (Ollama/vLLM/OpenAI) |
+| `DESKGUARD_LLM_BASE_URL` | `http://127.0.0.1:11434/v1` | OpenAI-compatible LLM endpoint |
+| `DESKGUARD_EMBEDDING_BACKEND` | `tfidf_lsa` | `tfidf_lsa` or `openai_compat` |
+| `DESKGUARD_NETWATCH_URL` | `http://127.0.0.1:8766/api/v1/scan` | Optional DevDesk NetWatch endpoint (`300ms` timeout) |
