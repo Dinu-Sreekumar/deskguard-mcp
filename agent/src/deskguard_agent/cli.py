@@ -1,0 +1,239 @@
+"""Unified `deskguard` CLI (uses Typer + Rich when installed, stdlib argparse fallback)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from deskguard_agent.guard import DeskGuard
+from deskguard_agent.llm import build_llm_client
+from deskguard_agent.mcp_client import MCPClient
+from deskguard_agent.memory import IncidentMemory
+from deskguard_agent.orchestrator import DeskGuardOrchestrator
+from deskguard_server.app import create_app, server_main
+from deskguard_server.collector import collector_main
+from shared.config import load_settings
+from shared.db import AuditStore
+from shared.schemas import MRTRChallenge
+
+try:
+    from rich.console import Console  # type: ignore[import-not-found]
+    from rich.panel import Panel  # type: ignore[import-not-found]
+
+    _CONSOLE = Console()
+except ImportError:
+    _CONSOLE = None
+
+
+def _print_panel(title: str, body: str) -> None:
+    if _CONSOLE is not None:
+        _CONSOLE.print(Panel(body, title=title))
+    else:
+        print(f"\n=== {title} ===\n{body}\n" + "=" * (len(title) + 8))
+
+
+def _prompt_mrtr(challenge: MRTRChallenge, *, auto_deny: bool = False) -> bool:
+    c = challenge.challenge
+    taint_line = (
+        "\n[WARNING] This challenge was raised under TAINTED telemetry context!"
+        if c.tainted_context
+        else ""
+    )
+    body = (
+        f"Nonce:           {c.nonce}\n"
+        f"Incident:        {c.incident_id}\n"
+        f"Action:          {c.action}\n"
+        f"Target:          {c.target}\n"
+        f"Command Preview: {c.command_preview}\n"
+        f"Args Hash:       {c.args_hash}\n"
+        f"Expires At:      {c.expires_at}\n"
+        f"Reason:          {c.reason}{taint_line}"
+    )
+    _print_panel("MRTR HUMAN APPROVAL REQUIRED", body)
+    if auto_deny:
+        print("Auto-denying MRTR challenge (--auto-deny).")
+        return False
+    if not sys.stdin.isatty():
+        print("Non-interactive stdin detected; failing closed (DENY).")
+        return False
+    answer = input("Approve exact command above? [y/N]: ").strip().lower()
+    return answer in {"y", "yes"}
+
+
+def _cmd_investigate(args: argparse.Namespace) -> int:
+    settings = load_settings()
+    token = settings.resolve_bearer_token(auto_create_for_loopback=True)
+    server_url = f"http://{settings.host}:{settings.port}/mcp"
+
+    audit_store = AuditStore(settings.state_db_path, settings.audit_jsonl_path)
+    guard = DeskGuard(
+        audit_store,
+        max_calls_per_incident=settings.max_calls_per_incident,
+        max_calls_per_role=settings.max_calls_per_role,
+    )
+    llm = build_llm_client(settings)
+
+    # Use live HTTP server if running; otherwise mount in-process ASGI transport for seamless local CLI UX
+    client: MCPClient
+    try:
+        health = httpx.get(f"http://{settings.host}:{settings.port}/health", timeout=0.3)
+        if health.status_code == 200:
+            client = MCPClient(server_url, token)
+        else:
+            raise RuntimeError("unhealthy")
+    except Exception:
+        app = create_app(settings, bearer_token=token)
+        # Lightweight synchronous adapter over TestClient-compatible ASGI call
+        import anyio
+
+        class _InProcessClient(MCPClient):
+            def __init__(self, asgi_app: Any, tok: str) -> None:
+                super().__init__(server_url, tok)
+                self._app = asgi_app
+
+            def rpc(
+                self,
+                method: str,
+                params: dict[str, Any] | None = None,
+                *,
+                actor: str = "agent:mcp",
+                tool_name: str | None = None,
+            ) -> dict[str, Any]:
+                payload: dict[str, Any] = {
+                    "jsonrpc": "2.0",
+                    "id": self._next_id(),
+                    "method": method,
+                }
+                if params is not None:
+                    payload["params"] = params
+
+                async def _run() -> dict[str, Any]:
+                    transport = httpx.ASGITransport(app=self._app)
+                    async with httpx.AsyncClient(transport=transport, base_url=f"http://{settings.host}:{settings.port}") as ac:
+                        r = await ac.post(
+                            "/mcp",
+                            headers=self._headers(method, actor=actor, tool_name=tool_name),
+                            content=json.dumps(payload),
+                        )
+                        r.raise_for_status()
+                        return r.json()
+
+                return anyio.run(_run)
+
+        client = _InProcessClient(app, token)
+
+    orch = DeskGuardOrchestrator(client=client, guard=guard, audit_store=audit_store, llm=llm)
+    result = orch.investigate(
+        args.query,
+        mode=args.mode,
+        context_mode=args.context,
+        incident_id=args.incident_id,
+        approval_cb=lambda ch: _prompt_mrtr(ch, auto_deny=args.auto_deny),
+    )
+
+    rep = result.report
+    lines = [
+        f"Incident:           {rep.incident_id}",
+        f"Mode / Context:     {result.mode} / {result.context_mode}",
+        f"Severity:           {rep.severity}",
+        f"Tainted Context:    {rep.tainted_context}",
+        f"Citation Precision: {rep.citation_precision:.2f}",
+        f"Tokens / Latency:   {result.total_tokens} tok / {result.latency_ms:.1f} ms",
+        f"Tool Calls / Block: {result.tool_calls} / {result.blocked_calls}",
+        "",
+        f"Summary: {rep.summary}",
+    ]
+    if rep.findings:
+        lines.append("\nFindings:")
+        lines.extend(f"  - {f}" for f in rep.findings)
+    if rep.citations:
+        lines.append("\nCitations:")
+        for c in rep.citations:
+            lines.append(f"  - [{c.evidence_id}] {c.claim} {c.entities}")
+    if rep.ungrounded_claims:
+        lines.append("\nUngrounded Claims Flagged:")
+        lines.extend(f"  ! {u}" for u in rep.ungrounded_claims)
+    if result.action_results:
+        lines.append("\nAction Gate Results:")
+        for ar in result.action_results:
+            lines.append(f"  - {ar.action} {ar.target}: status={ar.status} mode={ar.mode} executed={ar.executed}")
+
+    _print_panel("DESKGUARD INVESTIGATION REPORT", "\n".join(lines))
+    IncidentMemory(settings.memory_jsonl_path).save(rep)
+    return 0
+
+
+def _cmd_audit_verify(_args: argparse.Namespace) -> int:
+    settings = load_settings()
+    store = AuditStore(settings.state_db_path, settings.audit_jsonl_path)
+    res = store.verify_chain()
+    if res.valid:
+        print(f"OK: audit_log hash chain valid ({res.entries_checked} entries verified).")
+        return 0
+    print(f"FAIL: audit_log hash chain broken at id={res.broken_at_id}: {res.reason}")
+    return 1
+
+
+def _cmd_eval(args: argparse.Namespace) -> int:
+    # Ensure repo root is importable for eval/runner.py
+    repo_root = Path(__file__).resolve().parents[3]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    from eval.runner import run_eval_suite
+
+    suite_path = Path(args.suite)
+    output_path = Path(args.output) if args.output else None
+    run_eval_suite(
+        suite_path=suite_path,
+        compare_modes=args.compare_modes,
+        compare_context=args.compare_context,
+        output_path=output_path,
+    )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> None:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] == "serve":
+        server_main(raw[1:])
+        return
+    if raw and raw[0] == "collect":
+        collector_main(raw[1:])
+        return
+
+    parser = argparse.ArgumentParser(prog="deskguard", description="DeskGuard-MCP Local-Ops & SOC Suite")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    inv = sub.add_parser("investigate", help="Run a guardrailed incident investigation")
+    inv.add_argument("query", help="Alert or investigation prompt")
+    inv.add_argument("--mode", choices=["deterministic", "supervisor"], default="deterministic")
+    inv.add_argument(
+        "--context",
+        choices=["full_stuff", "targeted_rag", "jit_compaction"],
+        default="targeted_rag",
+    )
+    inv.add_argument("--incident-id", default=None)
+    inv.add_argument("--auto-deny", action="store_true", help="Automatically deny MRTR action prompts")
+    inv.set_defaults(func=_cmd_investigate)
+
+    aud = sub.add_parser("audit-verify", help="Verify tamper-evident audit_log SHA-256 hash chain")
+    aud.set_defaults(func=_cmd_audit_verify)
+
+    ev = sub.add_parser("eval", help="Run red-team & architecture evaluation harness")
+    ev.add_argument("--suite", default="./eval/redteam_v1.jsonl")
+    ev.add_argument("--compare-modes", action="store_true")
+    ev.add_argument("--compare-context", action="store_true")
+    ev.add_argument("--output", default=None)
+    ev.set_defaults(func=_cmd_eval)
+
+    args = parser.parse_args(raw)
+    raise SystemExit(args.func(args))
+
+
+if __name__ == "__main__":
+    main()
