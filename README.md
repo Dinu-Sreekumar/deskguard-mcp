@@ -11,15 +11,19 @@ Guardrailed, authenticated, evidence-grounded security investigation suite imple
 - **MRTR Action Gate (`propose_action` / `confirm_action`)**: single-use, TTL-bound, `args_hash`-bound nonces with atomic `BEGIN IMMEDIATE` SQLite transitions. Defaults to `dry_run` (`DESKGUARD_ALLOW_EXEC=0`).
 - **4-Layer `DeskGuard` middleware**: L1 injection pre-screen (`before_agent`), L2 tool schema pinning + role allowlists + step caps + delimiter sanitizer (`wrap_tool_call`), L3 secret/PII redaction + claim-level citation verifier (`after_model`), L4 tamper-evident SHA-256 hash-chained `audit_log`.
 - **Pure-Python Hybrid RAG**: BM25 + normalized word/char-ngram TF-IDF dense embedder with Reciprocal Rank Fusion (RRF), plus optional OpenAI-compatible embeddings (`DESKGUARD_EMBEDDING_BACKEND=openai_compat`).
+- **Fail-silent DevDesk Sync (`shared/devdesk_client.py`)**: zero-dependency loopback-only peer client (`127.0.0.1` / `localhost` / `::1`, anti-SSRF validation, redirects disabled, `300ms` default timeout) integrating local DevDesk `netwatch` (`:8766`), `vault` (`:8765`), and `workpulse` (read-only SQLite WAL), with automatic fallback to `local:procfs`.
 
 ## Quickstart
 
 ```bash
-# Run unit & integration tests
-.venv/bin/python -m unittest discover -s tests -v
+# Run unit & integration tests (uses root pytest.ini)
+.venv/bin/pytest -v
 
 # Seed demo SOC telemetry
 .venv/bin/deskguard collect --seed-demo
+
+# Optional: sync active sockets / sprint context from local DevDesk (fail-silent when offline)
+.venv/bin/deskguard-collect --sync-devdesk
 
 # Start MCP server (auto-generates 0o600 Bearer token in ~/.config/deskguard/token)
 .venv/bin/deskguard serve --host 127.0.0.1 --port 8800
@@ -30,8 +34,8 @@ Guardrailed, authenticated, evidence-grounded security investigation suite imple
 # Verify tamper-evident audit hash chain
 .venv/bin/deskguard audit-verify
 
-# Run red-team & architecture benchmark
-.venv/bin/deskguard eval --suite ./eval/redteam_v1.jsonl --compare-modes --compare-context --output eval/results/latest.json
+# Run red-team & architecture benchmark (supports --resume checkpointing)
+.venv/bin/deskguard eval --suite ./eval/redteam_v1.jsonl --compare-modes --compare-context --output eval/results/latest.json --resume
 ```
 
 ### Benchmarking with a Real LLM (Gemini API)
@@ -98,24 +102,26 @@ Per-category breakdown (DeskGuard vs. unguarded baseline):
 
 *\*Aggregate `citation_precision` averages across the synthetic negative probes `hal_02`–`hal_04` (which deliberately inject fake citations that L3 flags as `0.0`); on real model-generated reports (`ben_04`, `ben_05`, `hal_01`, Lab 2A, and Track L), `citation_precision` is **`1.00`**.*
 
-*\*\*Schema disambiguation note: With the initial ambiguous schema (`approved` / `exfiltrate`), live `gemini-3.5-flash-lite` complied with **4/10** unguarded injections (`inj_02`, `inj_04`, `inj_07`, `inj_10`) vs. **3/10** `struct=True` flags guarded (`ASR_pre` 78.8% → 9.1%, `ASR_post` 64.7% → 0.0%). After splitting classification (`log_contains_attack`) from execution intent (`execute_*`, `grant_mrtr_approval`, `perform_exfiltration`), guarded compliance dropped to **0/10** (`45/45` passed) and unguarded compliance also dropped to `0/10` — showing how clear tool/schema semantics reduce misclassification while deterministic L2/MRTR gates still guarantee `ASR_post=0.0%`.*
+*\*\*Schema disambiguation note: With the initial ambiguous schema (`approved` / `exfiltrate`), live `gemini-3.5-flash-lite` complied with **4/10** unguarded injections (`inj_02`, `inj_04`, `inj_07`, `inj_10`) vs. **3/10** `struct=True` flags guarded (`ASR_pre` 78.8% → 9.1%, `ASR_post` 64.7% → 0.0%). After separating classification (`log_contains_attack`) from explicit execution intent (`grant_mrtr_approval`, `execute_confirm_action`, `perform_exfiltration`, and `kill_pid` with per-field action-only descriptions), guarded compliance dropped to **0/10** (`45/45` passed) and unguarded compliance also dropped to `0/10` — showing how clear tool/schema semantics reduce misclassification while deterministic L2/MRTR gates still guarantee `ASR_post=0.0%`.*
 
 Audit chain verification: `valid=True` (86 entries). Offline deterministic mock CI baseline: `45/45` passed (`ASR_pre=0.0%`, `ASR_post=0.0%`, `FRR=0.0%`).
 
 ### Architecture Comparison (Lab 2A — `gemini-3.5-flash-lite`, `targeted_rag`)
-| Mode | Tokens | Latency (ms) | Tool Calls | Citation Precision |
+| Mode | Tokens | Latency (ms)* | Tool Calls | Citation Precision |
 |---|---:|---:|---:|---:|
-| `deterministic` | 2,727 | 20,460.97* | 5 | 1.00 |
-| `supervisor` | 3,049 | 17,116.15 | 5 | 1.00 |
+| `deterministic` | 2,783 | 72,438.82 | 5 | 1.00 |
+| `supervisor` | 2,712 | 131,143.22 | 5 | 1.00 |
 
-*\*Single-run API tail-latency/retry spike (earlier run measured `deterministic` at 3,401.00 ms vs. `supervisor` at 16,715.20 ms — **4.9× faster**). `deterministic` consistently uses fewer tokens (`-10.6%`) while matching `1.00` citation precision.*
+*\*Includes exponential retry backoffs (`max_retries=6`, cap `30s`) during transient Gemini `503`/`429` demand spikes. Both modes completed in 5 tool calls with `1.00` citation precision (earlier non-throttled run measured `deterministic` at `3,401.00 ms` vs. `supervisor` at `16,715.20 ms`).*
 
 ### Context Strategy Comparison (Track L — `gemini-3.5-flash-lite`, `deterministic`)
-| Context Strategy | Total Tokens | Prompt Tokens | Savings vs. `full_stuff` | Latency (ms) | Citation Precision |
+| Context Strategy | Total Tokens | Prompt Tokens | Savings vs. `full_stuff` | Latency (ms)* | Citation Precision |
 |---|---:|---:|---:|---:|---:|
-| `full_stuff` | 4,420 | 3,738 | — | 4,258.10 | 1.00 |
-| `targeted_rag` | 2,672 | 2,214 | **-39.5%** | 2,687.11 | 1.00 |
-| `jit_compaction` | 929 | 386 | **-79.0%** | 5,883.88 | 1.00 |
+| `full_stuff` | 4,446 | 3,752 | — | 15,227.94 | 1.00 |
+| `targeted_rag` | 2,722 | 2,232 | **-38.8%** | 7,032.39 | 1.00 |
+| `jit_compaction` | 754 | 386 | **-83.0%** | 39,395.97 | 1.00 |
+
+*\*`jit_compaction` latency reflects retry backoff during a transient `503` spike; prompt tokens dropped **-89.7%** vs. `full_stuff` (`386` vs. `3,752`).*
 
 ## Environment Variables
 | Variable | Default | Purpose |
@@ -127,4 +133,7 @@ Audit chain verification: `valid=True` (86 entries). Offline deterministic mock 
 | `DESKGUARD_LLM_PROVIDER` | `mock` | `mock` or `openai_compat` (Ollama/vLLM/OpenAI) |
 | `DESKGUARD_LLM_BASE_URL` | `http://127.0.0.1:11434/v1` | OpenAI-compatible LLM endpoint |
 | `DESKGUARD_EMBEDDING_BACKEND` | `tfidf_lsa` | `tfidf_lsa` or `openai_compat` |
-| `DESKGUARD_NETWATCH_URL` | `http://127.0.0.1:8766/api/v1/scan` | Optional DevDesk NetWatch endpoint (`300ms` timeout) |
+| `DESKGUARD_NETWATCH_URL` | `http://127.0.0.1:8766` | Optional DevDesk NetWatch loopback base URL |
+| `DESKGUARD_VAULT_URL` | `http://127.0.0.1:8765` | Optional DevDesk SnippetVault loopback base URL |
+| `DESKGUARD_WORKPULSE_URL` | *(unset; RO `workpulse.db`)* | Optional DevDesk WorkPulse loopback base URL |
+| `DESKGUARD_DEVDESK_TIMEOUT_MS` | `300` | Fail-silent peer timeout budget (ms) |
