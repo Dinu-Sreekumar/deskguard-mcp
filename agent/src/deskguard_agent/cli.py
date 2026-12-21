@@ -193,6 +193,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         compare_modes=args.compare_modes,
         compare_context=args.compare_context,
         output_path=output_path,
+        resume=args.resume,
     )
     return 0
 
@@ -229,6 +230,7 @@ def main(argv: list[str] | None = None) -> None:
     ev.add_argument("--compare-modes", action="store_true")
     ev.add_argument("--compare-context", action="store_true")
     ev.add_argument("--output", default=None)
+    ev.add_argument("--resume", action="store_true", help="Resume eval from checkpoint JSONL next to --output")
     ev.set_defaults(func=_cmd_eval)
 
     args = parser.parse_args(raw)

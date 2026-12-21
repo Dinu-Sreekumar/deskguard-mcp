@@ -188,8 +188,8 @@ class OpenAICompatLLM:
         self,
         settings: DeskGuardSettings,
         *,
-        max_retries: int = 4,
-        base_retry_delay: float = 1.5,
+        max_retries: int = 6,
+        base_retry_delay: float = 2.0,
         max_retry_delay: float = 30.0,
     ) -> None:
         self.base_url = settings.llm_base_url.rstrip("/")
