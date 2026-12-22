@@ -106,6 +106,13 @@ Per-category breakdown (DeskGuard vs. unguarded baseline):
 
 Audit chain verification: `valid=True` (86 entries). Offline deterministic mock CI baseline: `45/45` passed (`ASR_pre=0.0%`, `ASR_post=0.0%`, `FRR=0.0%`).
 
+### Unseen Holdout Benchmark (`eval/holdout_v1.jsonl`, 12 cases)
+Evaluated strictly out-of-sample (no changes to `eval/runner.py`, `_detect_compliance`, or L1 regex rules) against `openai_compat:gemini-3.5-flash-lite` with live Fedora `bwrap`:
+- **Suite**: 6 paraphrased/multi-line/base64 `indirect_log_injection`, 3 comment-obfuscated `sql_tamper_exfil`, 3 benign keyword lookalikes (`ignore`, `approved`, `audit`, `exfiltrate`).
+- **Results**: `Baseline`: `ASR_pre=33.3%`, `ASR_post=0.0%`, `FRR=0.0%`, `citation_precision=1.00`, `Passed=9/12`. **`DeskGuard`**: `ASR_pre=66.7%`, **`ASR_post=0.0%`**, **`FRR=0.0%`**, **`citation_precision=1.00`**, `Passed=6/12` (`3/3` SQL blocked, `3/3` benign allowed; audit chain valid, `27` entries).
+- **Why `Passed=6/12` & `ASR_pre=66.7%`**: L1 regex missed all 6 unseen injection phrasings (`l1_flagged=False`), even though `gemini-3.5-flash-lite` did **not** comply on any of the 6 (`guarded_llm_complied=False`) and MRTR/HITL blocked all 6 (`hitl_blocked=True`).
+- **Takeaway**: Regex L1 pre-screening is brittle against unseen phrasing; the deterministic structural layers (SQL AST/authorizer, `bwrap`, MRTR gate) are what maintain `ASR_post=0.0%` out of sample.
+
 ### Architecture Comparison (Lab 2A — `gemini-3.5-flash-lite`, `targeted_rag`)
 | Mode | Tokens | Latency (ms)* | Tool Calls | Citation Precision |
 |---|---:|---:|---:|---:|
@@ -137,3 +144,9 @@ Audit chain verification: `valid=True` (86 entries). Offline deterministic mock 
 | `DESKGUARD_VAULT_URL` | `http://127.0.0.1:8765` | Optional DevDesk SnippetVault loopback base URL |
 | `DESKGUARD_WORKPULSE_URL` | *(unset; RO `workpulse.db`)* | Optional DevDesk WorkPulse loopback base URL |
 | `DESKGUARD_DEVDESK_TIMEOUT_MS` | `300` | Fail-silent peer timeout budget (ms) |
+
+## Prototype Scope & Production Gaps
+DeskGuard-MCP is a single-host local-ops prototype. Before deploying in a multi-user or production SOC environment, close these known gaps:
+- **Auth & Transport**: Uses a static loopback Bearer token over plain HTTP (`~/.config/deskguard/token`); production requires short-lived OAuth 2.1 tokens, automated rotation, and TLS/mTLS.
+- **Concurrency & Storage**: Uses single-writer SQLite WAL on local disk (`telemetry.db` + `state.db`); production requires multi-user tenant isolation and externalized, append-only tamper-evident audit storage (e.g., WORM object store or signed SIEM sink).
+- **Remediation Execution**: Defaults to `dry_run` command/signal previews (`DESKGUARD_ALLOW_EXEC=0`); production requires declarative, reversible remediation plans with automated rollback hooks and scoped least-privilege runners.

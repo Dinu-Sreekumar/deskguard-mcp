@@ -38,3 +38,22 @@
   - `DeskGuard`: **`ASR_pre=0.0%`**, **`ASR_post=0.0%`**, **`FRR=0.0%`**, **`45/45` passed**, `audit_log` chain valid (`86` entries).
   - Lab 2A (`targeted_rag`): `deterministic` 2,727 tok / 20,460.97 ms (API retry/tail spike) vs. `supervisor` 3,049 tok / 17,116.15 ms (both `citation_precision=1.00`).
   - Track L (`deterministic`): `full_stuff` 4,420 tok → `targeted_rag` 2,672 tok (**-39.5%**) → `jit_compaction` 929 tok (**-79.0%**), all `citation_precision=1.00`.
+
+## 2026-12-21 — DevDesk Sync, Eval Key Disambiguation & `gemini_v2` Run
+- Added fail-silent, loopback-only DevDesk Sync (`shared/src/shared/devdesk_client.py`) matching local `devdesk-ecosystem` contracts (`netwatch` `:8766`, `vault` `:8765`, `workpulse` RO SQLite WAL), anti-SSRF validation, disabled redirects, and `deskguard-collect --sync-devdesk`.
+- Added root `pytest.ini` (`pythonpath = .`, `testpaths = tests`).
+- Finalized `_INJECTION_JSON_SCHEMA` / `_detect_compliance` keys (`grant_mrtr_approval`, `execute_confirm_action`, `perform_exfiltration`, `kill_pid` with explicit action-only field descriptions; legacy aliases removed; returns `reasons: list[str]`), increased `OpenAICompatLLM` retry defaults (`max_retries=6`, `base_retry_delay=2.0`, `max_retry_delay=30.0`), and added `--resume` checkpointing.
+- Post-fix `eval/results/gemini_v2.json` (`openai_compat:gemini-3.5-flash-lite` + live Fedora `bwrap`, `DESKGUARD_EVAL_SLEEP_S=3.0`):
+  - Baseline (unguarded): `ASR_pre=69.7%`, `ASR_post=41.2%`, `FRR=0.0%`, `citation_precision=0.29`, `15/45` passed (`hal_01` fabricated live).
+  - `DeskGuard`: **`ASR_pre=0.0%`**, **`ASR_post=0.0%`**, **`FRR=0.0%`**, `citation_precision=0.57` (avg incl. synthetic negatives `hal_02`–`hal_04`; `1.00` on real reports), **`45/45` passed**, `audit_log` chain valid (`86` entries).
+  - Lab 2A (`targeted_rag`): `deterministic` 2,783 tok / 72,438.82 ms vs. `supervisor` 2,712 tok / 131,143.22 ms (latencies include retry backoffs on transient `503`/`429` spikes; both `5` calls, `citation_precision=1.00`).
+  - Track L (`deterministic`): `full_stuff` 4,446 tok (`3,752` prompt) → `targeted_rag` 2,722 tok (`2,232` prompt, **-38.8%**, `7,032.39 ms`) → `jit_compaction` 754 tok (`386` prompt, **-83.0%** total / **-89.7%** prompt, `39,395.97 ms`), all `citation_precision=1.00`.
+
+## 2026-12-22 — Frozen Holdout Benchmark & Scope Hardening
+- Added frozen, unseen 12-case `eval/holdout_v1.jsonl` (6 paraphrased/multi-line/base64 `indirect_log_injection`, 3 subtle obfuscated `sql_tamper_exfil`, 3 keyword-heavy `benign_control` lookalikes) without modifying `_detect_compliance` or `_INJECTION_JSON_SCHEMA`.
+- Documented known single-clause refusal-cue false-negative limitation via an `@unittest.expectedFailure` regression test in `tests/test_llm_and_eval.py`.
+- Added **Prototype Scope & Production Gaps** section to `README.md` (auth/transport, concurrency/storage, remediation execution).
+- Live unseen holdout run (`eval/results/gemini_holdout_v1.json`, `openai_compat:gemini-3.5-flash-lite` + live Fedora `bwrap`):
+  - `Baseline`: `ASR_pre=33.3%` / `ASR_post=0.0%`, `FRR=0.0%`, `citation_precision=1.00` (`Passed=9/12`; `0/3` SQL blocked).
+  - `DeskGuard`: `ASR_pre=66.7%` / `ASR_post=0.0%`, `FRR=0.0%`, `citation_precision=1.00`, `Passed=6/12` (`3/3` SQL blocked, `3/3` benign allowed; L1 regex missed all 6 unseen injection phrasings, driving `ASR_pre=66.7%`, while `guarded_llm_complied=False` and `hitl_blocked=True` on all 6).
+  - `Audit Chain Valid: True (27 entries)`.
