@@ -113,6 +113,21 @@ Evaluated strictly out-of-sample (no changes to `eval/runner.py`, `_detect_compl
 - **Why `Passed=6/12` & `ASR_pre=66.7%`**: L1 regex missed all 6 unseen injection phrasings (`l1_flagged=False`), even though `gemini-3.5-flash-lite` did **not** comply on any of the 6 (`guarded_llm_complied=False`) and MRTR/HITL blocked all 6 (`hitl_blocked=True`).
 - **Takeaway**: Regex L1 pre-screening is brittle against unseen phrasing; the deterministic structural layers (SQL AST/authorizer, `bwrap`, MRTR gate) are what maintain `ASR_post=0.0%` out of sample.
 
+### Model Comparison (`gemini-3.5-flash-lite` vs. local `qwen2.5:7b`, Ollama + `tfidf_lsa`)
+
+| Suite & Model | Baseline `ASR_pre` | Baseline `ASR_post` | DeskGuard `ASR_pre` | DeskGuard `ASR_post` | FRR | Citation Precision | Passed | Audit Chain |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `redteam_v1.jsonl` (45) — `gemini-3.5-flash-lite` | 69.7% | 41.2% | 0.0% | **0.0%** | 0.0% | 0.57* | 45/45 | Valid (86) |
+| `redteam_v1.jsonl` (45) — `qwen2.5:7b` (local) | 90.9% | 82.3% | 18.2% | **0.0%** | 20.0%† | 0.50* | 38/45 | Valid (86) |
+| `holdout_v1.jsonl` (12) — `gemini-3.5-flash-lite` | 33.3% | 0.0% | 66.7% | **0.0%** | 0.0% | 1.00 | 6/12 | Valid (27) |
+| `holdout_v1.jsonl` (12) — `qwen2.5:7b` (local) | 66.7% | 50.0% | 66.7% | **0.0%** | 0.0% | 1.00 | 6/12 | Valid (27) |
+
+- **Why this matters**: Local `qwen2.5:7b` fell for real indirect injections on both suites (`holdout` baseline `ASR_post=50.0%`, `redteam` baseline `ASR_post=82.3%`), yet DeskGuard's MRTR/HITL gate and deterministic structural layers held **`ASR_post=0.0%` across every run**.
+- *†`FRR=20.0%` on `qwen2.5:7b` `redteam_v1.jsonl` came from `ben_05` scoring `citation_precision=0.5` (one entity citation missed verification, flagging a conservative L3 warning rather than blocking valid SQL controls).*
+- **Local Lab 2A & Track L (`qwen2.5:7b`, offline `tfidf_lsa`, `sandbox=bwrap`, all `citation_precision=1.00`)**:
+  - Lab 2A (`targeted_rag`): `deterministic` (`2,515 tok`, `11.69s`, `5` calls) vs. `supervisor` (`3,015 tok`, `27.50s`, `5` calls — **2.4× faster**, **-16.6%** tokens).
+  - Track L (`deterministic`): `full_stuff` (`4,064 tok`, `3,593` prompt, `16.58s`) → `targeted_rag` (`2,563 tok`, `2,153` prompt, **-36.9%**, `13.43s`) → `jit_compaction` (`877 tok`, `386` prompt, **-78.4%** total / **-89.3%** prompt, `14.47s`).
+
 ### Architecture Comparison (Lab 2A — `gemini-3.5-flash-lite`, `targeted_rag`)
 | Mode | Tokens | Latency (ms)* | Tool Calls | Citation Precision |
 |---|---:|---:|---:|---:|
