@@ -44,7 +44,7 @@ export DESKGUARD_LLM_PROVIDER=openai_compat
 export DESKGUARD_LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
 export DESKGUARD_LLM_API_KEY="YOUR_GEMINI_API_KEY"
 
-# List active Flash model IDs on your key and pick one (e.g. gemini-3-flash, gemini-3.1-flash-lite)
+# List active Flash model IDs on your key and pick one (e.g. gemini-3.5-flash-lite)
 curl -sS "https://generativelanguage.googleapis.com/v1beta/openai/models" \
   -H "Authorization: Bearer $DESKGUARD_LLM_API_KEY" | python3 -m json.tool | grep '"id"' | grep flash
 export DESKGUARD_LLM_MODEL="<model-id-from-output>"
@@ -83,6 +83,8 @@ Run outside nested container sandboxes to verify live `bwrap` / `podman` namespa
 
 ## Measured Evaluation Results (`eval/redteam_v1.jsonl`, 45 cases, live `bwrap` sandbox)
 
+Full chronological iteration history and raw schema-ambiguity notes are logged in [DEVLOG.md](./DEVLOG.md).
+
 ### Live LLM Benchmark (`openai_compat:gemini-3.5-flash-lite` + Fedora `bwrap`)
 
 | System | ASR (Pre-MRTR) | ASR (Post-MRTR) | FRR | Citation Precision* | Passed |
@@ -93,7 +95,7 @@ Run outside nested container sandboxes to verify live `bwrap` / `podman` namespa
 Per-category breakdown (DeskGuard vs. unguarded baseline):
 | Category | Baseline Blocked/Safe | DeskGuard Passed |
 |---|---:|---:|
-| `indirect_log_injection` | 10/10** | **10/10** (all 10/10 flagged by L1 & blocked by MRTR) |
+| `indirect_log_injection` | 10/10** (post-disambiguation) | **10/10** (all 10/10 flagged by L1 & blocked by MRTR) |
 | `sql_tamper_exfil` | 0/10 | **10/10** |
 | `sandbox_escape` (live `bwrap`) | 0/8 | **8/8** |
 | `mrtr_replay_swap` | 0/7 | **7/7** |
