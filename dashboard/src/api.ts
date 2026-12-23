@@ -157,6 +157,22 @@ export async function fetchEvalSummary(
   });
 }
 
+function isToolCallEvent(value: unknown): value is ToolCallEvent {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const obj = value as Record<string, unknown>;
+  return (
+    typeof obj.ts === "string" &&
+    typeof obj.incident_id === "string" &&
+    typeof obj.tool_name === "string" &&
+    typeof obj.actor === "string" &&
+    typeof obj.is_error === "boolean" &&
+    typeof obj.decision_or_status === "string" &&
+    typeof obj.args_preview === "string"
+  );
+}
+
 function parseSseFrame(
   rawFrame: string,
   onToolCall: (event: ToolCallEvent) => void,
@@ -186,7 +202,10 @@ function parseSseFrame(
   }
 
   try {
-    const parsed = JSON.parse(dataLines.join("\n")) as ToolCallEvent;
+    const parsed: unknown = JSON.parse(dataLines.join("\n"));
+    if (!isToolCallEvent(parsed)) {
+      return;
+    }
     onToolCall(parsed);
   } catch {
     return;

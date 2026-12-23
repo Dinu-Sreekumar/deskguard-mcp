@@ -51,6 +51,7 @@ export function MrtrPanel({
   const [submitting, setSubmitting] = useState<Record<string, "confirm" | "deny" | null>>({});
   const [feedback, setFeedback] = useState<Record<string, CardFeedback>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [armedLiveNonce, setArmedLiveNonce] = useState<string | null>(null);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -71,6 +72,7 @@ export function MrtrPanel({
     item: PendingActionItem,
     decision: "confirm" | "deny",
   ) => {
+    setArmedLiveNonce((current) => (current === item.nonce ? null : current));
     setSubmitting((prev) => ({ ...prev, [item.nonce]: decision }));
     setFeedback((prev) => {
       const next = { ...prev };
@@ -182,6 +184,12 @@ export function MrtrPanel({
             const busy = submitting[item.nonce] ?? null;
             const cardFeedback = feedback[item.nonce];
             const disabled = !isPending || isExpired || busy !== null;
+            const isLiveArmed =
+              !item.dry_run &&
+              isPending &&
+              !isExpired &&
+              busy === null &&
+              armedLiveNonce === item.nonce;
 
             return (
               <article
@@ -302,24 +310,53 @@ export function MrtrPanel({
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={disabled}
-                      onClick={() => void handleDecision(item, "deny")}
-                      className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      <XCircle className="h-3.5 w-3.5" />
-                      {busy === "deny" ? "Denying..." : "Deny"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={disabled}
-                      onClick={() => void handleDecision(item, "confirm")}
-                      className="inline-flex items-center gap-1 rounded-md border border-emerald-500/50 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      {busy === "confirm" ? "Confirming..." : "Confirm"}
-                    </button>
+                    {isLiveArmed ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setArmedLiveNonce(null)}
+                          className="inline-flex items-center gap-1 rounded-md border border-borderline bg-elevated px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-slate-700/60"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => void handleDecision(item, "confirm")}
+                          className="inline-flex items-center gap-1 rounded-md border border-rose-400/70 bg-rose-600/25 px-3 py-1.5 text-xs font-semibold text-rose-100 transition hover:bg-rose-600/40 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <AlertTriangle className="h-3.5 w-3.5" />
+                          {busy === "confirm" ? "Executing..." : "Confirm Live Exec"}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => void handleDecision(item, "deny")}
+                          className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <XCircle className="h-3.5 w-3.5" />
+                          {busy === "deny" ? "Denying..." : "Deny"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => {
+                            if (!item.dry_run) {
+                              setArmedLiveNonce(item.nonce);
+                            } else {
+                              void handleDecision(item, "confirm");
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-emerald-500/50 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          {busy === "confirm" ? "Confirming..." : "Confirm"}
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
 
