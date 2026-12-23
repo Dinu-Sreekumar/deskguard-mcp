@@ -276,13 +276,10 @@ def test_eval_summary_keys_and_missing_dir(env, tmp_path: Path, monkeypatch: pyt
     body = resp.json()
     assert "redteam_v1" in body
     assert "holdout_v1" in body
-    assert "gemini-3.5-flash-lite" in body["redteam_v1"]
-    assert "qwen2.5:7b" in body["redteam_v1"]
-    assert "gemini-3.5-flash-lite" in body["holdout_v1"]
-    assert "qwen2.5:7b" in body["holdout_v1"]
     assert "latest" in body
+    assert isinstance(body["redteam_v1"], dict)
+    assert isinstance(body["holdout_v1"], dict)
 
-    # Missing eval results dir yields null fields without fabricating data.
     import deskguard_server.dashboard_api as dashboard_api
 
     missing_dir = tmp_path / "missing_eval_results"
@@ -290,24 +287,30 @@ def test_eval_summary_keys_and_missing_dir(env, tmp_path: Path, monkeypatch: pyt
     missing_resp = client.get("/api/eval-summary", headers=headers)
     assert missing_resp.status_code == 200
     mbody = missing_resp.json()
-    assert mbody["redteam_v1"]["gemini-3.5-flash-lite"] is None
-    assert mbody["redteam_v1"]["qwen2.5:7b"] is None
-    assert mbody["holdout_v1"]["gemini-3.5-flash-lite"] is None
-    assert mbody["holdout_v1"]["qwen2.5:7b"] is None
+    assert mbody["redteam_v1"] == {}
+    assert mbody["holdout_v1"] == {}
     assert mbody["latest"] is None
 
-    # Empty existing eval results dir also yields null fields.
     empty_dir = tmp_path / "empty_eval_results"
     empty_dir.mkdir()
     monkeypatch.setattr(dashboard_api, "EVAL_RESULTS_DIR", empty_dir)
     empty_resp = client.get("/api/eval-summary", headers=headers)
     assert empty_resp.status_code == 200
     ebody = empty_resp.json()
-    assert ebody["redteam_v1"]["gemini-3.5-flash-lite"] is None
-    assert ebody["redteam_v1"]["qwen2.5:7b"] is None
-    assert ebody["holdout_v1"]["gemini-3.5-flash-lite"] is None
-    assert ebody["holdout_v1"]["qwen2.5:7b"] is None
+    assert ebody["redteam_v1"] == {}
+    assert ebody["holdout_v1"] == {}
     assert ebody["latest"] is None
+
+    custom_dir = tmp_path / "custom_eval_results"
+    custom_dir.mkdir()
+    (custom_dir / "custom_run.json").write_text(
+        json.dumps({"suite": "redteam_v1.jsonl", "llm_provider": "openai_compat:llama3.2:latest"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(dashboard_api, "EVAL_RESULTS_DIR", custom_dir)
+    custom_resp = client.get("/api/eval-summary", headers=headers)
+    assert custom_resp.status_code == 200
+    assert "llama3.2:latest" in custom_resp.json()["redteam_v1"]
 
 
 def test_security_headers_present_on_api_health_and_sse(env) -> None:
