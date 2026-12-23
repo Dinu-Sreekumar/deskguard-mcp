@@ -96,6 +96,14 @@ export interface EvalSuiteMetrics {
   asr_post_mrtr: number;
   frr: number;
   citation_precision: number;
+  citation_precision_real?: number | null;
+  citation_precision_negative?: number | null;
+  synthetic_negative_count?: number;
+  llm_retry_count?: number;
+  llm_total_latency_ms?: number;
+  llm_attempt_latency_ms?: number;
+  llm_max_total_latency_ms?: number;
+  llm_max_attempt_latency_ms?: number;
   per_category: Record<string, EvalCategoryMetrics>;
 }
 

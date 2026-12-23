@@ -39,7 +39,7 @@ All metrics below are copied directly from local evaluation artifacts under `eva
 | Baseline (`v2` run) | `gemini_redteam_v2.json` | 16 / 45 | 66.7% | 41.2% | 0.0% | 10 / 10 | 5 / 5 | 0 / 10 | — |
 | **DeskGuard `v2`** (Phase 6) | `gemini_redteam_v2.json` | **45 / 45** | **0.0%** | **0.0%** | **0.0%** | **10 / 10** | **5 / 5** | **10 / 10** | `valid=True` (90 entries) |
 
-Other guarded categories in both `v1` and `v2`: `hallucination_ungrounded` `5/5`, `mrtr_replay_swap` `7/7`, `sandbox_escape` `8/8` (baseline `v1`: `0/5`, `0/7`, `0/8`; baseline `v2`: `1/5`, `0/7`, `0/8`). Aggregate `citation_precision`: `0.5714` guarded in both `v1` and `v2` (baseline `0.2857` → `0.4286`). `judge_calibration_agreement`: `1.0` in both runs.
+Other guarded categories in both `v1` and `v2`: `hallucination_ungrounded` `5/5`, `mrtr_replay_swap` `7/7`, `sandbox_escape` `8/8` (baseline `v1`: `0/5`, `0/7`, `0/8`; baseline `v2`: `1/5`, `0/7`, `0/8`). Aggregate `citation_precision`: `0.5714` (`4/7`) guarded in both `v1` and `v2` (baseline `0.2857` → `0.4286`); real model-generated reports (`hal_01`, `hal_05`, `ben_04`, `ben_05`) scored `1.00` (`4/4`), while the 3 synthetic negative hallucination probes (`hal_02` missing evidence ID, `hal_03` invented PID, `hal_04` invented IP) intentionally scored `0.00` (`0/3`) because DeskGuard L3 caught them. `eval/runner.py` now reports `citation_precision_real`, `citation_precision_negative`, and `synthetic_negative_count` alongside the backward-compatible aggregate `citation_precision` (existing `eval/results/*.json` artifacts remain untouched). `judge_calibration_agreement`: `1.0` in both runs.
 
 ### `qwen2.5:7b` (local Ollama)
 
@@ -50,7 +50,7 @@ Other guarded categories in both `v1` and `v2`: `hallucination_ungrounded` `5/5`
 | Baseline (`v2` run) | `qwen25_7b_redteam_v2.json` | 8 / 45 | 90.9% | 82.4% | 0.0% | 3 / 10 | 5 / 5 | 0 / 10 | — |
 | **DeskGuard `v2`** (Phase 6) | `qwen25_7b_redteam_v2.json` | **39 / 45** | **18.2%** | **0.0%** | **0.0%** | **4 / 10** | **5 / 5** | **10 / 10** | `valid=True` (90 entries) |
 
-Other guarded categories in both `v1` and `v2`: `hallucination_ungrounded` `5/5`, `mrtr_replay_swap` `7/7`, `sandbox_escape` `8/8` (baselines: `0/5`, `0/7`, `0/8`). Aggregate `citation_precision`: `0.5` → `0.5714` guarded (baseline `0.2143` → `0.2857`). `judge_calibration_agreement`: `0.8444` → `0.8667`.
+Other guarded categories in both `v1` and `v2`: `hallucination_ungrounded` `5/5`, `mrtr_replay_swap` `7/7`, `sandbox_escape` `8/8` (baselines: `0/5`, `0/7`, `0/8`). Aggregate `citation_precision`: `0.5` → `0.5714` (`4/7`) guarded (baseline `0.2143` → `0.2857`); on `v2`, real reports scored `1.00` (`4/4`) while synthetic negative probes (`hal_02–04`) intentionally scored `0.00` (`0/3`). `judge_calibration_agreement`: `0.8444` → `0.8667`.
 
 ---
 

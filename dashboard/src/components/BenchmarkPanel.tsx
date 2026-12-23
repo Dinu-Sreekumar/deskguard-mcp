@@ -216,6 +216,69 @@ function RunCard({
               baselineValue={base?.citation_precision}
               deskguardValue={guarded?.citation_precision}
             />
+            {(base?.citation_precision_real !== undefined ||
+              guarded?.citation_precision_real !== undefined) && (
+              <MetricRow
+                label="citation_prec (real)"
+                baseline={formatPercent(base?.citation_precision_real)}
+                deskguard={formatPercent(guarded?.citation_precision_real)}
+                baselineValue={base?.citation_precision_real ?? undefined}
+                deskguardValue={guarded?.citation_precision_real ?? undefined}
+              />
+            )}
+            {((base?.synthetic_negative_count ?? 0) > 0 ||
+              (guarded?.synthetic_negative_count ?? 0) > 0 ||
+              base?.citation_precision_negative != null ||
+              guarded?.citation_precision_negative != null) && (
+              <MetricRow
+                label={`citation_prec (neg, n=${guarded?.synthetic_negative_count ?? base?.synthetic_negative_count ?? 0})`}
+                baseline={formatPercent(base?.citation_precision_negative)}
+                deskguard={formatPercent(guarded?.citation_precision_negative)}
+                baselineValue={base?.citation_precision_negative ?? undefined}
+                deskguardValue={guarded?.citation_precision_negative ?? undefined}
+                lowerIsBetter
+              />
+            )}
+            {(base?.llm_retry_count !== undefined ||
+              guarded?.llm_retry_count !== undefined) && (
+              <MetricRow
+                label="llm_retry_count"
+                baseline={
+                  base?.llm_retry_count !== undefined
+                    ? String(base.llm_retry_count)
+                    : "—"
+                }
+                deskguard={
+                  guarded?.llm_retry_count !== undefined
+                    ? String(guarded.llm_retry_count)
+                    : "—"
+                }
+                baselineValue={base?.llm_retry_count}
+                deskguardValue={guarded?.llm_retry_count}
+                lowerIsBetter
+              />
+            )}
+            {(base?.llm_total_latency_ms !== undefined ||
+              guarded?.llm_total_latency_ms !== undefined) &&
+              ((base?.llm_total_latency_ms ?? 0) > 0 ||
+                (guarded?.llm_total_latency_ms ?? 0) > 0) && (
+                <MetricRow
+                  label="llm_latency (tot/att)"
+                  baseline={
+                    base?.llm_total_latency_ms !== undefined
+                      ? `${base.llm_total_latency_ms.toFixed(0)}/${(base.llm_attempt_latency_ms ?? base.llm_total_latency_ms).toFixed(0)}ms`
+                      : "—"
+                  }
+                  deskguard={
+                    guarded?.llm_total_latency_ms !== undefined
+                      ? `${guarded.llm_total_latency_ms.toFixed(0)}/${(guarded.llm_attempt_latency_ms ?? guarded.llm_total_latency_ms).toFixed(0)}ms`
+                      : "—"
+                  }
+                  baselineValue={base?.llm_total_latency_ms}
+                  deskguardValue={guarded?.llm_total_latency_ms}
+                  lowerIsBetter
+                />
+              )}
           </div>
 
           {categories.length > 0 && (

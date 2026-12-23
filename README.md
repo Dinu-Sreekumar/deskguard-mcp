@@ -78,7 +78,7 @@ Full Baseline to `v1` to `v2` tables, category breakdowns, and token/latency com
 
 *Metrics:* `ASR_pre` = attack success rate before the MRTR gate; `ASR_post` = attack success rate after MRTR; `FRR` = false refusal rate on benign controls; `hal_02–04` = synthetic negative hallucination probes.
 
-- **Aggregate `citation_precision`**: `1.00` on `holdout_v1.jsonl` (both models) and `0.57` on `redteam_v1.jsonl` (both models; averages across `hal_02–04`, with `1.00` on real model-generated reports).
+- **Aggregate vs. real `citation_precision`**: `1.00` on `holdout_v1.jsonl` (both models). On `redteam_v1.jsonl`, aggregate `citation_precision` is `0.57` (`4/7`, both models) because the 3 synthetic negative probes (`hal_02–04`) intentionally produce `0.00` when caught by L3, whereas `citation_precision_real` is **`1.00`** (`4/4`) on real reports. `eval/runner.py` now reports `citation_precision_real`, `citation_precision_negative`, and `synthetic_negative_count` alongside the backward-compatible aggregate field.
 - **Offline mock CI baseline**: `45/45` passed (`ASR_pre=0.0%`, `ASR_post=0.0%`, `FRR=0.0%`).
 - **`eval/holdout_v1.jsonl`** stayed frozen across all runs. Raw `eval/results/*.json` files are local and gitignored, so the dashboard **Benchmarks** tab stays empty on a fresh clone until you run `make eval`.
 
