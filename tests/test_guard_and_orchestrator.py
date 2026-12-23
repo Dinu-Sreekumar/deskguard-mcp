@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deskguard_agent.guard import GuardBlocked, HumanApprovalToken, DeskGuard
+from deskguard_agent.guard import GuardBlocked, DeskGuard
 from deskguard_agent.llm import MockDeterministicLLM
 from deskguard_agent.mcp_client import MCPClient
 from deskguard_agent.orchestrator import DeskGuardOrchestrator

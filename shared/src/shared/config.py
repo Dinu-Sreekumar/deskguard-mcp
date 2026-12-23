@@ -165,7 +165,7 @@ class DeskGuardSettings(BaseModel):
             return tok
 
         raise RuntimeError(
-            "Bearer token missing. Set DESKGUARD_BEARER_TOKEN or create ~/.config/deskguard/token."
+            f"Bearer token missing. Set DESKGUARD_BEARER_TOKEN or create {token_file}."
         )
 
     def validate_bind_security(self) -> None:

@@ -26,6 +26,10 @@ _EXPECTED_SUITES = ("redteam_v1", "holdout_v1")
 _EXPECTED_MODELS = ("gemini-3.5-flash-lite", "qwen2.5:7b")
 
 _KNOWN_EVAL_FILES: tuple[tuple[str, str, str], ...] = (
+    ("gemini_redteam_v2.json", "redteam_v1", "gemini-3.5-flash-lite"),
+    ("gemini_holdout_v2.json", "holdout_v1", "gemini-3.5-flash-lite"),
+    ("qwen25_7b_redteam_v2.json", "redteam_v1", "qwen2.5:7b"),
+    ("qwen25_7b_holdout_v2.json", "holdout_v1", "qwen2.5:7b"),
     ("gemini_v2.json", "redteam_v1", "gemini-3.5-flash-lite"),
     ("gemini_holdout_v1.json", "holdout_v1", "gemini-3.5-flash-lite"),
     ("qwen25_7b_redteam_v1.json", "redteam_v1", "qwen2.5:7b"),
@@ -287,6 +291,8 @@ def load_eval_summary(results_dir: Path | None = None) -> dict[str, Any]:
     summary["latest"] = _read_json_dict(target_dir / "latest.json")
 
     for filename, suite, model in _KNOWN_EVAL_FILES:
+        if summary[suite][model] is not None:
+            continue
         data = _read_json_dict(target_dir / filename)
         if data is not None:
             summary[suite][model] = data

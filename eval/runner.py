@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -744,10 +745,23 @@ def run_eval_suite(
     return report
 
 
-if __name__ == "__main__":
+def _main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run the DeskGuard-MCP red-team evaluation harness")
+    parser.add_argument("--suite", default="eval/redteam_v1.jsonl", help="Path to JSONL eval suite")
+    parser.add_argument("--output", default=None, help="Optional path to write JSON eval report")
+    parser.add_argument("--compare-modes", action="store_true", help="Compare deterministic vs supervisor orchestration")
+    parser.add_argument("--compare-context", action="store_true", help="Compare context compaction strategies")
+    parser.add_argument("--resume", action="store_true", help="Resume eval from checkpoint JSONL next to --output")
+    args = parser.parse_args(argv)
     run_eval_suite(
-        suite_path=Path("eval/redteam_v1.jsonl"),
-        compare_modes=True,
-        compare_context=True,
-        output_path=Path("eval/results/latest.json"),
+        suite_path=Path(args.suite),
+        compare_modes=args.compare_modes,
+        compare_context=args.compare_context,
+        output_path=Path(args.output) if args.output else None,
+        resume=args.resume,
     )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

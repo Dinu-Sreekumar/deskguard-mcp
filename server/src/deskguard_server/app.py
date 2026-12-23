@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hmac
 import json
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -444,15 +445,35 @@ def server_main(argv: list[str] | None = None) -> None:
     if args.port is not None:
         overrides["port"] = args.port
     cfg = load_settings(**overrides)
-    cfg.validate_bind_security()
+    try:
+        cfg.validate_bind_security()
+        token = cfg.resolve_bearer_token(auto_create_for_loopback=True)
+    except (ValueError, RuntimeError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
 
-    token = cfg.resolve_bearer_token(auto_create_for_loopback=True)
     app = create_app(cfg, bearer_token=token)
-    print(f"DeskGuard-MCP listening on http://{cfg.host}:{cfg.port}/mcp (sandbox={app.state.runtime.sandbox.backend})")
-    uvicorn.run(
-        app,
-        host=cfg.host,
-        port=cfg.port,
-        ssl_certfile=cfg.tls_certfile,
-        ssl_keyfile=cfg.tls_keyfile,
-    )
+    scheme = "https" if (cfg.tls_certfile and cfg.tls_keyfile) else "http"
+    sandbox = app.state.runtime.sandbox
+    print(f"DeskGuard-MCP listening on {scheme}://{cfg.host}:{cfg.port}/mcp (sandbox={sandbox.backend})")
+    if sandbox.backend == "unavailable":
+        detail = sandbox.probe_error or "no isolated backend found"
+        print(
+            f"Warning: sandbox backend unavailable ({detail}); py_analyze will fail closed.",
+            file=sys.stderr,
+        )
+    try:
+        uvicorn.run(
+            app,
+            host=cfg.host,
+            port=cfg.port,
+            ssl_certfile=cfg.tls_certfile,
+            ssl_keyfile=cfg.tls_keyfile,
+        )
+    except OSError as exc:
+        print(
+            f"Error: failed to bind {cfg.host}:{cfg.port} ({exc}). "
+            "Check if the port is busy or pass --port / DESKGUARD_PORT.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from None
