@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { KeyRound, ShieldAlert, ShieldCheck, X } from "lucide-react";
 
 interface TokenGateProps {
@@ -19,6 +19,42 @@ export function TokenGate({
   onDismiss,
 }: TokenGateProps) {
   const [value, setValue] = useState(initialToken);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && dismissible && onDismiss) {
+        event.preventDefault();
+        onDismiss();
+        return;
+      }
+      if (event.key !== "Tab" || !dialogRef.current) {
+        return;
+      }
+      const focusable = Array.from(
+        dialogRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      if (focusable.length === 0) {
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (event.shiftKey) {
+        if (!active || active === first || !dialogRef.current.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !dialogRef.current.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [dismissible, onDismiss]);
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -31,14 +67,20 @@ export function TokenGate({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-xl border border-borderline bg-surface p-6 shadow-2xl">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="token-gate-title"
+        className="w-full max-w-md rounded-xl border border-borderline bg-surface p-6 shadow-2xl"
+      >
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-cyan-500/30 bg-cyan-500/10 text-cyan-300">
               <KeyRound className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-base font-semibold text-slate-100">
+              <h2 id="token-gate-title" className="text-base font-semibold text-slate-100">
                 SOC Console Authentication
               </h2>
               <p className="text-xs text-slate-400">
@@ -95,7 +137,7 @@ export function TokenGate({
                 Clear Session
               </button>
             ) : (
-              <span className="flex items-center gap-1.5 text-[11px] text-slate-500">
+              <span className="flex items-center gap-1.5 text-[11px] text-slate-400">
                 <ShieldCheck className="h-3.5 w-3.5 text-emerald-500/70" />
                 Authorization header only
               </span>

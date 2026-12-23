@@ -60,7 +60,7 @@ function MetricRow({
   const deskguardClass = matchesOrBeats
     ? "text-emerald-300"
     : deskguard === "—"
-      ? "text-slate-500"
+      ? "text-slate-400"
       : hasComparison
         ? "text-amber-300"
         : "text-cyan-300";
@@ -150,7 +150,7 @@ function RunCard({
       {!run || (!base && !guarded) ? (
         <div
           className={`flex flex-1 items-center justify-center py-8 text-xs ${
-            !hasData && !loading && error ? "text-rose-300" : "text-slate-500"
+            !hasData && !loading && error ? "text-rose-300" : "text-slate-400"
           }`}
         >
           {loading && !hasData
@@ -164,7 +164,7 @@ function RunCard({
       ) : (
         <div className="mt-3 space-y-4">
           <div>
-            <div className="mb-1 grid grid-cols-3 gap-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            <div className="mb-1 grid grid-cols-3 gap-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
               <span>Metric</span>
               <span className="text-right">Baseline</span>
               <span className="text-right text-cyan-400">DeskGuard</span>
@@ -223,7 +223,7 @@ function RunCard({
 
           {categories.length > 0 && (
             <div className="border-t border-borderline/60 pt-3">
-              <h4 className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              <h4 className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                 Per-Category Breakdown
               </h4>
               <div className="space-y-2">
@@ -331,7 +331,7 @@ export function BenchmarkPanel({
                 <h3 className="font-mono text-xs font-semibold uppercase tracking-wider text-slate-200">
                   {suite.label}
                 </h3>
-                <span className="text-[11px] text-slate-500">
+                <span className="text-[11px] text-slate-400">
                   {suite.subtitle}
                 </span>
               </div>

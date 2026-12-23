@@ -127,7 +127,7 @@ export function TracePanel({
 
         <div className="flex items-center gap-2">
           <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={filter}
@@ -176,8 +176,8 @@ export function TracePanel({
         }`}
       >
         {visibleEvents.length === 0 ? (
-          <div className="flex flex-col items-center justify-center px-4 py-12 text-center text-xs text-slate-500">
-            <Activity className="mb-2 h-6 w-6 text-slate-600" />
+          <div className="flex flex-col items-center justify-center px-4 py-12 text-center text-xs text-slate-400">
+            <Activity className="mb-2 h-6 w-6 text-slate-400" />
             <p>
               {events.length === 0
                 ? emptyTraceMessage(effectiveStatus)
@@ -206,7 +206,7 @@ export function TracePanel({
                   <span className="font-mono text-[11px] text-slate-300">
                     {evt.incident_id || "—"}
                   </span>
-                  <span className="text-[11px] text-slate-500">
+                  <span className="text-[11px] text-slate-400">
                     by <span className="font-mono text-slate-300">{evt.actor}</span>
                   </span>
                 </div>

@@ -101,7 +101,7 @@ export function AuditPanel({
                 <button
                   type="button"
                   onClick={handleClearFilter}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
                   aria-label="Clear incident filter"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -193,7 +193,7 @@ export function AuditPanel({
                 <tr>
                   <td
                     colSpan={10}
-                    className="px-4 py-10 text-center text-xs text-slate-500"
+                    className="px-4 py-10 text-center text-xs text-slate-400"
                   >
                     Loading audit entries...
                   </td>
@@ -202,7 +202,7 @@ export function AuditPanel({
                 <tr>
                   <td
                     colSpan={10}
-                    className="px-4 py-10 text-center text-xs text-slate-500"
+                    className="px-4 py-10 text-center text-xs text-slate-400"
                   >
                     No audit_log entries found.
                   </td>
@@ -255,7 +255,7 @@ export function AuditPanel({
                           YES
                         </span>
                       ) : (
-                        <span className="font-mono text-[10px] text-slate-500">
+                        <span className="font-mono text-[10px] text-slate-400">
                           NO
                         </span>
                       )}
@@ -268,7 +268,7 @@ export function AuditPanel({
                           onClick={() =>
                             void handleCopy(`p-${row.id}`, row.payload_hash)
                           }
-                          className="text-slate-500 hover:text-cyan-300"
+                          className="text-slate-400 hover:text-cyan-300"
                           title="Copy payload_hash"
                           aria-label="Copy payload_hash"
                         >
@@ -291,7 +291,7 @@ export function AuditPanel({
                         <button
                           type="button"
                           onClick={() => void handleCopy(`v-${row.id}`, row.prev_hash)}
-                          className="text-slate-500 hover:text-cyan-300"
+                          className="text-slate-400 hover:text-cyan-300"
                           title="Copy prev_hash"
                           aria-label="Copy prev_hash"
                         >

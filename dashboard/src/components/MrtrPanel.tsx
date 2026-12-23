@@ -165,12 +165,12 @@ export function MrtrPanel({
       <div className="max-h-[460px] space-y-3 overflow-y-auto p-4">
         {items.length === 0 ? (
           loading ? (
-            <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-borderline py-10 text-center text-xs text-slate-500">
-              <RefreshCw className="mb-2 h-5 w-5 animate-spin text-slate-500" />
+            <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-borderline py-10 text-center text-xs text-slate-400">
+              <RefreshCw className="mb-2 h-5 w-5 animate-spin text-slate-400" />
               <p>Loading MRTR actions...</p>
             </div>
           ) : error ? null : (
-            <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-borderline py-10 text-center text-xs text-slate-500">
+            <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-borderline py-10 text-center text-xs text-slate-400">
               <ShieldCheck className="mb-2 h-6 w-6 text-emerald-500/60" />
               <p>
                 {statusFilter === "PENDING"
@@ -274,7 +274,7 @@ export function MrtrPanel({
                     <button
                       type="button"
                       onClick={() => void handleCopy(`nonce-${item.nonce}`, item.nonce)}
-                      className="text-slate-500 hover:text-cyan-300"
+                      className="text-slate-400 hover:text-cyan-300"
                       title="Copy nonce"
                       aria-label="Copy nonce"
                     >
@@ -314,7 +314,7 @@ export function MrtrPanel({
                       onClick={() =>
                         void handleCopy(`hash-${item.nonce}`, item.args_hash)
                       }
-                      className="text-slate-500 hover:text-cyan-300"
+                      className="text-slate-400 hover:text-cyan-300"
                       title="Copy full args_hash"
                       aria-label="Copy full args_hash"
                     >
