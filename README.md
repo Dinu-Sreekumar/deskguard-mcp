@@ -1,6 +1,6 @@
 # DeskGuard-MCP — Local-Ops & SOC Ecosystem
 
-Guardrailed, authenticated, evidence-grounded security investigation suite implementing Phases 1–4 of [SYSTEM_SPEC.md](./SYSTEM_SPEC.md).
+Guardrailed, authenticated, evidence-grounded security investigation suite implementing Phases 1–6 of [SYSTEM_SPEC.md](./SYSTEM_SPEC.md).
 
 ## Architecture Highlights
 - **Split WAL SQLite storage**:
@@ -74,7 +74,7 @@ Run outside nested container sandboxes to verify live `bwrap` / `podman` namespa
       "type": "http",
       "url": "http://127.0.0.1:8800/mcp",
       "headers": {
-        "Authorization": "Bearer <contents of ~/.config/deskguard/token>"
+        "Authorization": "Bearer <contents of $XDG_CONFIG_HOME/deskguard/token (default: ~/.config/deskguard/token)>"
       }
     }
   }
@@ -109,7 +109,7 @@ export DESKGUARD_ALLOW_EXEC=0
 .venv/bin/deskguard serve --host 127.0.0.1 --port 8800
 ```
 
-- **Token resolution order**: `DESKGUARD_BEARER_TOKEN` env var -> `~/.config/deskguard/token` -> auto-generated `dgmc_*` (`0o600`) on loopback binds.
+- **Token resolution order**: `DESKGUARD_BEARER_TOKEN` env var -> `$XDG_CONFIG_HOME/deskguard/token` (default: `~/.config/deskguard/token`) -> auto-generated `dgmc_*` (`0o600`) on loopback binds.
 
 **Frontend (`dashboard/`)**:
 ```bash
@@ -130,7 +130,7 @@ All `/api/*` endpoints require `Authorization: Bearer <token>` (constant-time ch
 | `GET /api/pending-actions` | Lists `pending_actions` filtered by `status` (default `PENDING`, or `ALL`) with `ttl_remaining_seconds`, `tainted_context`, and `dry_run`. |
 | `POST /api/pending-actions/{nonce}/confirm` | Atomically approves a pending MRTR nonce (`incident_id`, `args_hash`), delegating to `runtime.actions.confirm_action(..., actor="human:dashboard")`. |
 | `POST /api/pending-actions/{nonce}/deny` | Atomically denies a pending MRTR nonce (`incident_id`, `args_hash`), delegating to `runtime.actions.confirm_action(..., actor="human:dashboard")`. |
-| `GET /api/eval-summary` | Loads `redteam_v1` and `holdout_v1` evaluation JSON results for `gemini-3.5-flash-lite` and `qwen2.5:7b` (plus `latest` if present). |
+| `GET /api/eval-summary` | Loads `redteam_v1` and `holdout_v1` evaluation JSON results for `gemini-3.5-flash-lite` and `qwen2.5:7b` (prefers Phase 6 `v2` results, falling back to `v1` if absent; plus `latest` if present). |
 
 ### Agent Playbooks
 - [`.agents/skills/soc-triage/SKILL.md`](./.agents/skills/soc-triage/SKILL.md) — Procedural workflow for triaging high-outbound-port, auth, CPU, cron, and SYN-flood alerts with untrusted telemetry kept data-bound and MRTR-gated.
@@ -140,7 +140,7 @@ All `/api/*` endpoints require `Authorization: Bearer <token>` (constant-time ch
 | Variable | Default | Purpose |
 |---|---|---|
 | `DESKGUARD_HOST` / `DESKGUARD_PORT` | `127.0.0.1` / `8800` | Server bind address |
-| `DESKGUARD_BEARER_TOKEN` | `~/.config/deskguard/token` | Bearer token for `/mcp` |
+| `DESKGUARD_BEARER_TOKEN` | `$XDG_CONFIG_HOME/deskguard/token` (default: `~/.config/deskguard/token`) | Bearer token for `/mcp` and `/api/*` |
 | `DESKGUARD_ALLOW_EXEC` | `0` | Set `1` to enable real action execution (default `dry_run`) |
 | `DESKGUARD_SANDBOX_BACKEND` | `auto` | `bwrap`, `podman`, or `auto` (fail-closed) |
 | `DESKGUARD_LLM_PROVIDER` | `mock` | `mock` or `openai_compat` (Ollama/vLLM/OpenAI) |
