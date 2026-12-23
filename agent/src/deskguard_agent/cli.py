@@ -254,6 +254,13 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
             "Stop the existing process or pass `--port` / set `DESKGUARD_PORT`.",
         )
 
+    try:
+        settings.validate_bind_security()
+    except ValueError as exc:
+        report("FAIL", "Bind", str(exc))
+    else:
+        report("PASS", "Bind", f"Bind configuration valid for {settings.host}:{settings.port}.")
+
     has_alt_key = bool(
         os.environ.get("GEMINI_API_KEY", "").strip()
         or os.environ.get("OPENAI_API_KEY", "").strip()

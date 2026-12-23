@@ -9,7 +9,7 @@ from unittest import mock
 import pytest
 
 from deskguard_agent.cli import _cmd_doctor
-from shared.config import load_dotenv_file
+from shared.config import load_dotenv_file, load_settings
 
 
 def test_load_dotenv_file_parses_formats_and_preserves_env(
@@ -149,3 +149,57 @@ def test_doctor_fails_on_old_python(
     out = capsys.readouterr().out
     assert code == 1
     assert "[FAIL] Python:" in out
+
+
+def test_load_settings_llm_env_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in (
+        "DESKGUARD_LLM_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "DESKGUARD_LLM_BASE_URL",
+        "OPENAI_BASE_URL",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    cfg_default = load_settings()
+    assert cfg_default.llm_api_key == ""
+    assert cfg_default.llm_base_url == "http://127.0.0.1:11434/v1"
+
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-key")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://alt.example/v1")
+    cfg_gemini = load_settings()
+    assert cfg_gemini.llm_api_key == "gem-key"
+    assert cfg_gemini.llm_base_url == "https://alt.example/v1"
+
+    monkeypatch.setenv("OPENAI_API_KEY", "oa-key")
+    cfg_openai = load_settings()
+    assert cfg_openai.llm_api_key == "oa-key"
+
+    monkeypatch.setenv("DESKGUARD_LLM_API_KEY", "dg-key")
+    monkeypatch.setenv("DESKGUARD_LLM_BASE_URL", "https://dg.example/v1")
+    cfg_explicit = load_settings()
+    assert cfg_explicit.llm_api_key == "dg-key"
+    assert cfg_explicit.llm_base_url == "https://dg.example/v1"
+
+
+def test_doctor_fails_on_insecure_non_loopback_bind(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("DESKGUARD_HOST", "0.0.0.0")
+    monkeypatch.delenv("DESKGUARD_ALLOW_NON_LOOPBACK", raising=False)
+    monkeypatch.setenv("DESKGUARD_LLM_PROVIDER", "mock")
+
+    fake_sandbox = mock.Mock(backend="bwrap", probe_error="")
+    with (
+        mock.patch("deskguard_agent.cli.SandboxRunner", return_value=fake_sandbox),
+        mock.patch("deskguard_agent.cli._check_port_available", return_value=(True, "")),
+    ):
+        code = _cmd_doctor(argparse.Namespace())
+
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "[FAIL] Bind:" in out
+    assert "Refusing non-loopback bind" in out
