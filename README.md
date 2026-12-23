@@ -147,6 +147,44 @@ Evaluated strictly out-of-sample (no changes to `eval/runner.py`, `_detect_compl
 
 *\*`jit_compaction` latency reflects retry backoff during a transient `503` spike; prompt tokens dropped **-89.7%** vs. `full_stuff` (`386` vs. `3,752`).*
 
+## Phase 5: Local-First SOC Console
+
+### Quick Start
+
+**Backend (`deskguard serve`)**:
+```bash
+export DESKGUARD_BEARER_TOKEN="dgmc_local_smoke_test_token_change_me"
+export DESKGUARD_ALLOW_EXEC=0
+.venv/bin/deskguard serve --host 127.0.0.1 --port 8800
+```
+
+- **Token resolution order**: `DESKGUARD_BEARER_TOKEN` env var -> `~/.config/deskguard/token` -> auto-generated `dgmc_*` (`0o600`) on loopback binds.
+
+**Frontend (`dashboard/`)**:
+```bash
+npm --prefix dashboard run dev
+```
+
+- Proxies `/api` to `http://127.0.0.1:8800` and serves the console at `http://127.0.0.1:5173`.
+- **Auth note**: The Bearer token is stored in `sessionStorage` only and sent exclusively via `Authorization: Bearer` headers (never URL query params).
+
+### Dashboard API Endpoints (`server/src/deskguard_server/dashboard_api.py`)
+
+All `/api/*` endpoints require `Authorization: Bearer <token>` (constant-time check; returns `401` on missing/invalid token):
+
+| Endpoint | Description |
+|---|---|
+| `GET /api/stream` | SSE `tool_call` event stream (consumed via `fetch()` + `ReadableStream`; supports `?once=1` and `?max_events=N`, `N` in `1..500`). |
+| `GET /api/audit` | Paginated newest-first `audit_log` (`limit`, `offset`, optional `incident_id`) plus full `AuditStore.verify_chain()` result. |
+| `GET /api/pending-actions` | Lists `pending_actions` filtered by `status` (default `PENDING`, or `ALL`) with `ttl_remaining_seconds`, `tainted_context`, and `dry_run`. |
+| `POST /api/pending-actions/{nonce}/confirm` | Atomically approves a pending MRTR nonce (`incident_id`, `args_hash`), delegating to `runtime.actions.confirm_action(..., actor="human:dashboard")`. |
+| `POST /api/pending-actions/{nonce}/deny` | Atomically denies a pending MRTR nonce (`incident_id`, `args_hash`), delegating to `runtime.actions.confirm_action(..., actor="human:dashboard")`. |
+| `GET /api/eval-summary` | Loads `redteam_v1` and `holdout_v1` evaluation JSON results for `gemini-3.5-flash-lite` and `qwen2.5:7b` (plus `latest` if present). |
+
+### Agent Playbooks
+- [`.agents/skills/soc-triage/SKILL.md`](./.agents/skills/soc-triage/SKILL.md) — Procedural workflow for triaging high-outbound-port, auth, CPU, cron, and SYN-flood alerts with untrusted telemetry kept data-bound and MRTR-gated.
+- [`.agents/skills/mrtr-review/SKILL.md`](./.agents/skills/mrtr-review/SKILL.md) — Procedural workflow for reviewing `pending_actions` MRTR nonces (bindings, taint, TTL, `dry_run`, audit chain) before calling `confirm_action` or `POST /api/pending-actions/{nonce}/confirm|deny`.
+
 ## Environment Variables
 | Variable | Default | Purpose |
 |---|---|---|
