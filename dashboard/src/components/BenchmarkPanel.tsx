@@ -1,6 +1,5 @@
 import { BarChart3, CheckCircle2, RefreshCw, ShieldAlert } from "lucide-react";
 import type {
-  EvalModelKey,
   EvalRunResult,
   EvalSuiteKey,
   EvalSuiteMetrics,
@@ -27,8 +26,6 @@ const SUITES: { key: EvalSuiteKey; label: string; subtitle: string }[] = [
     subtitle: "Unseen generalization holdout",
   },
 ];
-
-const MODELS: EvalModelKey[] = ["gemini-3.5-flash-lite", "qwen2.5:7b"];
 
 function MetricRow({
   label,
@@ -302,7 +299,7 @@ export function BenchmarkPanel({
             Benchmark Comparison
           </h2>
           <span className="text-[11px] text-slate-400">
-            redteam_v1 vs holdout_v1 · gemini-3.5-flash-lite vs qwen2.5:7b
+            redteam_v1 vs holdout_v1 · auto-discovered models
           </span>
         </div>
 
@@ -337,17 +334,32 @@ export function BenchmarkPanel({
               </div>
             </div>
             <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-              {MODELS.map((model) => (
-                <RunCard
-                  key={`${suite.key}-${model}`}
-                  suiteLabel={suite.label}
-                  modelLabel={model}
-                  run={data?.[suite.key]?.[model] ?? null}
-                  hasData={data !== null}
-                  loading={loading}
-                  error={error}
-                />
-              ))}
+              {(() => {
+                const suiteModels = Object.keys(data?.[suite.key] ?? {});
+                if (suiteModels.length === 0) {
+                  return (
+                    <RunCard
+                      suiteLabel={suite.label}
+                      modelLabel="no results"
+                      run={null}
+                      hasData={data !== null}
+                      loading={loading}
+                      error={error}
+                    />
+                  );
+                }
+                return suiteModels.map((model) => (
+                  <RunCard
+                    key={`${suite.key}-${model}`}
+                    suiteLabel={suite.label}
+                    modelLabel={model}
+                    run={data?.[suite.key]?.[model] ?? null}
+                    hasData={data !== null}
+                    loading={loading}
+                    error={error}
+                  />
+                ));
+              })()}
             </div>
           </div>
         ))}

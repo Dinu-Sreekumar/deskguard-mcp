@@ -110,11 +110,10 @@ export interface EvalRunResult {
 }
 
 export type EvalSuiteKey = "redteam_v1" | "holdout_v1";
-export type EvalModelKey = "gemini-3.5-flash-lite" | "qwen2.5:7b";
 
 export interface EvalSummaryResponse {
-  redteam_v1: Record<EvalModelKey, EvalRunResult | null>;
-  holdout_v1: Record<EvalModelKey, EvalRunResult | null>;
+  redteam_v1: Record<string, EvalRunResult | null>;
+  holdout_v1: Record<string, EvalRunResult | null>;
   latest: EvalRunResult | null;
 }
 

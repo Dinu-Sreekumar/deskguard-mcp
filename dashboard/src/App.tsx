@@ -6,6 +6,7 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
 } from "lucide-react";
 import {
   ApiError,
@@ -34,16 +35,65 @@ import type {
 
 type ActiveTab = "overview" | "trace" | "mrtr" | "audit" | "benchmarks";
 
-const AUDIT_LIMIT = 50;
-const MAX_TRACE_EVENTS = 200;
+const DEFAULT_AUDIT_LIMIT = 50;
+const DEFAULT_MAX_TRACE_EVENTS = 200;
+const DEFAULT_POLL_INTERVAL_MS = 10000;
+const EXPERIMENTAL_PREFS_KEY = "deskguard_experimental_prefs";
+
+interface ExperimentalPrefs {
+  enabled: boolean;
+  pollIntervalMs: number;
+  auditLimit: number;
+  maxTraceEvents: number;
+}
+
+const DEFAULT_PREFS: ExperimentalPrefs = {
+  enabled: false,
+  pollIntervalMs: DEFAULT_POLL_INTERVAL_MS,
+  auditLimit: DEFAULT_AUDIT_LIMIT,
+  maxTraceEvents: DEFAULT_MAX_TRACE_EVENTS,
+};
+
+function clampNumber(raw: number, fallback: number, min: number, max: number): number {
+  if (!Number.isFinite(raw)) {
+    return fallback;
+  }
+  return Math.max(min, Math.min(max, Math.round(raw)));
+}
+
+function loadExperimentalPrefs(): ExperimentalPrefs {
+  try {
+    const raw = localStorage.getItem(EXPERIMENTAL_PREFS_KEY);
+    if (!raw) {
+      return DEFAULT_PREFS;
+    }
+    const parsed = JSON.parse(raw) as Partial<ExperimentalPrefs>;
+    if (!parsed.enabled) {
+      return DEFAULT_PREFS;
+    }
+    return {
+      enabled: true,
+      pollIntervalMs: clampNumber(Number(parsed.pollIntervalMs), DEFAULT_POLL_INTERVAL_MS, 2000, 120000),
+      auditLimit: clampNumber(Number(parsed.auditLimit), DEFAULT_AUDIT_LIMIT, 10, 200),
+      maxTraceEvents: clampNumber(Number(parsed.maxTraceEvents), DEFAULT_MAX_TRACE_EVENTS, 50, 1000),
+    };
+  } catch {
+    return DEFAULT_PREFS;
+  }
+}
 
 export function App() {
   const [token, setToken] = useState<string>(() => loadSessionToken());
   const [tokenModalOpen, setTokenModalOpen] = useState<boolean>(
     () => !loadSessionToken(),
   );
+  const [prefsOpen, setPrefsOpen] = useState<boolean>(false);
+  const [prefs, setPrefs] = useState<ExperimentalPrefs>(() => loadExperimentalPrefs());
   const [authError, setAuthError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>("overview");
+  const auditLimit = prefs.enabled ? prefs.auditLimit : DEFAULT_AUDIT_LIMIT;
+  const maxTraceEvents = prefs.enabled ? prefs.maxTraceEvents : DEFAULT_MAX_TRACE_EVENTS;
+  const pollIntervalMs = prefs.enabled ? prefs.pollIntervalMs : DEFAULT_POLL_INTERVAL_MS;
 
   const [streamStatus, setStreamStatus] = useState<StreamStatus>("disconnected");
   const [streamDetail, setStreamDetail] = useState<string>("");
@@ -124,7 +174,7 @@ export function App() {
       setAuditError(null);
       try {
         const res = await fetchAudit(token, {
-          limit: AUDIT_LIMIT,
+          limit: auditLimit,
           offset: nextOffset,
           incidentId: nextFilter,
         });
@@ -141,7 +191,7 @@ export function App() {
         setAuditLoading(false);
       }
     },
-    [token, auditOffset, auditIncidentFilter, handleUnauthorized],
+    [token, auditLimit, auditOffset, auditIncidentFilter, handleUnauthorized],
   );
 
   const refreshEval = useCallback(async () => {
@@ -186,12 +236,12 @@ export function App() {
         if (pausedRef.current) {
           bufferRef.current = [event, ...bufferRef.current].slice(
             0,
-            MAX_TRACE_EVENTS,
+            maxTraceEvents,
           );
           setBufferedCount(bufferRef.current.length);
           return;
         }
-        setTraceEvents((prev) => [event, ...prev].slice(0, MAX_TRACE_EVENTS));
+        setTraceEvents((prev) => [event, ...prev].slice(0, maxTraceEvents));
       },
       onStatus: (status, detail) => {
         setStreamStatus(status);
@@ -205,7 +255,7 @@ export function App() {
     return () => {
       stopStream();
     };
-  }, [token, tokenModalOpen, handleUnauthorized]);
+  }, [token, tokenModalOpen, maxTraceEvents, handleUnauthorized]);
 
   const refreshPendingRef = useRef(refreshPending);
   const refreshAuditRef = useRef(refreshAudit);
@@ -233,12 +283,25 @@ export function App() {
 
     const pollTimer = window.setInterval(() => {
       void refreshPendingRef.current();
-    }, 10000);
+    }, pollIntervalMs);
 
     return () => {
       window.clearInterval(pollTimer);
     };
-  }, [token, tokenModalOpen]);
+  }, [token, tokenModalOpen, pollIntervalMs]);
+
+  const updateExperimentalPrefs = (next: ExperimentalPrefs) => {
+    setPrefs(next);
+    try {
+      if (next.enabled) {
+        localStorage.setItem(EXPERIMENTAL_PREFS_KEY, JSON.stringify(next));
+      } else {
+        localStorage.removeItem(EXPERIMENTAL_PREFS_KEY);
+      }
+    } catch {
+      return;
+    }
+  };
 
   const handleSaveToken = (nextToken: string) => {
     saveSessionToken(nextToken);
@@ -278,7 +341,7 @@ export function App() {
       setPaused(false);
       if (queued.length > 0) {
         setTraceEvents((prev) =>
-          [...queued, ...prev].slice(0, MAX_TRACE_EVENTS),
+          [...queued, ...prev].slice(0, maxTraceEvents),
         );
       }
       return;
@@ -398,6 +461,17 @@ export function App() {
 
             <button
               type="button"
+              onClick={() => setPrefsOpen((open) => !open)}
+              aria-expanded={prefsOpen}
+              className="inline-flex items-center gap-1 rounded-md border border-borderline bg-obsidian px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-cyan-500/40"
+              title="Advanced / Experimental settings"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5 text-slate-400" />
+              Advanced
+            </button>
+
+            <button
+              type="button"
               onClick={() => setTokenModalOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-md border border-borderline bg-obsidian px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-cyan-500/40"
             >
@@ -406,6 +480,99 @@ export function App() {
             </button>
           </div>
         </div>
+        {prefsOpen && (
+          <div className="border-t border-borderline bg-obsidian/90 px-4 py-3 sm:px-6">
+            <div className="mx-auto flex max-w-[1600px] flex-col gap-3">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={prefs.enabled}
+                  onChange={(event) => {
+                    if (event.target.checked) {
+                      updateExperimentalPrefs({ ...prefs, enabled: true });
+                    } else {
+                      updateExperimentalPrefs(DEFAULT_PREFS);
+                      setAuditOffset(0);
+                    }
+                  }}
+                  className="h-3.5 w-3.5 rounded border-borderline bg-surface accent-cyan-500"
+                />
+                Enable experimental settings (may affect quality or stability)
+              </label>
+              {prefs.enabled && (
+                <div className="flex flex-wrap items-end gap-4 text-xs">
+                  <label className="flex flex-col gap-1 text-slate-400">
+                    <span>Poll interval (ms)</span>
+                    <input
+                      type="number"
+                      min={2000}
+                      max={120000}
+                      step={1000}
+                      value={prefs.pollIntervalMs}
+                      onChange={(event) =>
+                        updateExperimentalPrefs({
+                          ...prefs,
+                          pollIntervalMs: clampNumber(
+                            Number(event.target.value),
+                            DEFAULT_POLL_INTERVAL_MS,
+                            2000,
+                            120000,
+                          ),
+                        })
+                      }
+                      className="w-32 rounded border border-borderline bg-surface px-2 py-1 font-mono text-xs text-slate-100"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1 text-slate-400">
+                    <span>Audit page size</span>
+                    <input
+                      type="number"
+                      min={10}
+                      max={200}
+                      step={10}
+                      value={prefs.auditLimit}
+                      onChange={(event) => {
+                        setAuditOffset(0);
+                        updateExperimentalPrefs({
+                          ...prefs,
+                          auditLimit: clampNumber(
+                            Number(event.target.value),
+                            DEFAULT_AUDIT_LIMIT,
+                            10,
+                            200,
+                          ),
+                        });
+                      }}
+                      className="w-28 rounded border border-borderline bg-surface px-2 py-1 font-mono text-xs text-slate-100"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1 text-slate-400">
+                    <span>Max trace events</span>
+                    <input
+                      type="number"
+                      min={50}
+                      max={1000}
+                      step={50}
+                      value={prefs.maxTraceEvents}
+                      onChange={(event) =>
+                        updateExperimentalPrefs({
+                          ...prefs,
+                          maxTraceEvents: clampNumber(
+                            Number(event.target.value),
+                            DEFAULT_MAX_TRACE_EVENTS,
+                            50,
+                            1000,
+                          ),
+                        })
+                      }
+                      className="w-28 rounded border border-borderline bg-surface px-2 py-1 font-mono text-xs text-slate-100"
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </header>
 
       <main className="mx-auto max-w-[1600px] space-y-5 px-4 py-5 sm:px-6">
@@ -439,7 +606,7 @@ export function App() {
               data={auditData}
               loading={auditLoading}
               error={auditError}
-              limit={AUDIT_LIMIT}
+              limit={auditLimit}
               offset={auditOffset}
               incidentFilter={auditIncidentFilter}
               onIncidentFilterChange={(next) => {
@@ -496,7 +663,7 @@ export function App() {
             data={auditData}
             loading={auditLoading}
             error={auditError}
-            limit={AUDIT_LIMIT}
+            limit={auditLimit}
             offset={auditOffset}
             incidentFilter={auditIncidentFilter}
             onIncidentFilterChange={(next) => {
