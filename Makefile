@@ -30,7 +30,7 @@ test-sandbox:
 	$(PYTEST) -v tests/test_sandbox.py
 
 serve:
-	$(DESKGUARD) serve --host 127.0.0.1 --port 8800
+	$(DESKGUARD) serve
 
 demo:
 	@mkdir -p $(DEMO_DIR)
@@ -38,12 +38,12 @@ demo:
 	 DESKGUARD_STATE_DB=$(DEMO_DIR)/state.db \
 	 DESKGUARD_AUDIT_JSONL=$(DEMO_DIR)/audit.jsonl \
 	 DESKGUARD_LLM_PROVIDER=mock \
-	 $(PY) -c "from shared.config import load_settings; from deskguard_server.collector import seed_demo_telemetry; from deskguard_server.app import DeskGuardRuntime; cfg = load_settings(); seed_demo_telemetry(cfg.telemetry_db_path) if not cfg.telemetry_db_path.is_file() else None; rt = DeskGuardRuntime(cfg); entries = rt.audit_store.list_entries(); (rt.dispatch_tool('sql_query', {'incident_id': 'inc_demo_001', 'sql': 'SELECT id, pid, dst_port, severity FROM events LIMIT 5'}), rt.dispatch_tool('propose_action', {'incident_id': 'inc_demo_001', 'action': 'kill_pid', 'target': '24190', 'reason': 'Demo outbound C2 alert on port 4444'})) if not entries else None; tok = cfg.resolve_bearer_token(auto_create_for_loopback=True); print('Demo DB ready in $(DEMO_DIR)/ (offline mock mode).'); print('Bearer token:', tok); print('Start dashboard in another shell: cd dashboard && npm run dev')"
+	 $(PY) -c "from shared.config import load_dotenv_file, load_settings; from deskguard_server.collector import seed_demo_telemetry; from deskguard_server.app import DeskGuardRuntime; load_dotenv_file(); cfg = load_settings(); seed_demo_telemetry(cfg.telemetry_db_path) if not cfg.telemetry_db_path.is_file() else None; rt = DeskGuardRuntime(cfg); entries = rt.audit_store.list_entries(); (rt.dispatch_tool('sql_query', {'incident_id': 'inc_demo_001', 'sql': 'SELECT id, pid, dst_port, severity FROM events LIMIT 5'}), rt.dispatch_tool('propose_action', {'incident_id': 'inc_demo_001', 'action': 'kill_pid', 'target': '24190', 'reason': 'Demo outbound C2 alert on port 4444'})) if not entries else None; tok = cfg.resolve_bearer_token(auto_create_for_loopback=True); print('Demo DB ready in $(DEMO_DIR)/ (offline mock mode).'); print('Bearer token:', tok); print('Start dashboard in another shell: cd dashboard && npm run dev')"
 	@DESKGUARD_TELEMETRY_DB=$(DEMO_DIR)/telemetry.db \
 	 DESKGUARD_STATE_DB=$(DEMO_DIR)/state.db \
 	 DESKGUARD_AUDIT_JSONL=$(DEMO_DIR)/audit.jsonl \
 	 DESKGUARD_LLM_PROVIDER=mock \
-	 $(DESKGUARD) serve --host 127.0.0.1 --port 8800
+	 $(DESKGUARD) serve
 
 doctor:
 	$(DESKGUARD) doctor
