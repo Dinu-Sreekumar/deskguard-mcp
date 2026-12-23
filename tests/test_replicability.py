@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import argparse
 import os
+import stat
 import sys
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
-from deskguard_agent.cli import _cmd_doctor
+from deskguard_agent.cli import _cmd_doctor, _cmd_token_rotate
 from shared.config import load_dotenv_file, load_settings
 
 
@@ -203,3 +204,43 @@ def test_doctor_fails_on_insecure_non_loopback_bind(
     assert code == 1
     assert "[FAIL] Bind:" in out
     assert "Refusing non-loopback bind" in out
+
+
+def test_token_rotate_atomic_0600_and_print_flag(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cfg_dir = tmp_path / "cfg" / "deskguard"
+    cfg_dir.mkdir(parents=True)
+    token_file = cfg_dir / "token"
+    token_file.write_text("dgmc_old_token_value\n", encoding="utf-8")
+    os.chmod(token_file, 0o644)
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.delenv("DESKGUARD_BEARER_TOKEN", raising=False)
+
+    code = _cmd_token_rotate(argparse.Namespace(print_token=False))
+    captured = capsys.readouterr()
+    assert code == 0
+    first_tok = token_file.read_text(encoding="utf-8").strip()
+    assert first_tok.startswith("dgmc_")
+    assert first_tok != "dgmc_old_token_value"
+    assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
+    assert first_tok not in captured.out
+    assert first_tok not in captured.err
+    assert "WARNING" not in captured.err
+    assert not list(cfg_dir.glob(".token.*"))
+
+    monkeypatch.setenv("DESKGUARD_BEARER_TOKEN", "env-override-token")
+    code2 = _cmd_token_rotate(argparse.Namespace(print_token=True))
+    captured2 = capsys.readouterr()
+    assert code2 == 0
+    second_tok = token_file.read_text(encoding="utf-8").strip()
+    assert second_tok.startswith("dgmc_")
+    assert second_tok != first_tok
+    assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
+    assert captured2.out.strip() == second_tok
+    assert "DESKGUARD_BEARER_TOKEN" in captured2.err
+    assert not list(cfg_dir.glob(".token.*"))
+

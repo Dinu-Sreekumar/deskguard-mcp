@@ -5,9 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
 import socket
 import stat
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +23,7 @@ from deskguard_agent.orchestrator import DeskGuardOrchestrator
 from deskguard_server.app import create_app, server_main
 from deskguard_server.collector import collector_main
 from deskguard_server.sandbox import SandboxRunner
-from shared.config import config_dir, load_dotenv_file, load_settings
+from shared.config import config_dir, ensure_dirs, load_dotenv_file, load_settings
 from shared.db import AuditStore
 from shared.schemas import MRTRChallenge
 
@@ -337,6 +339,46 @@ def _cmd_audit_verify(_args: argparse.Namespace) -> int:
     return 1
 
 
+def _cmd_token_rotate(args: argparse.Namespace) -> int:
+    ensure_dirs()
+    token_path = config_dir() / "token"
+    new_token = f"dgmc_{secrets.token_urlsafe(32)}"
+    fd, tmp_name = tempfile.mkstemp(prefix=".token.", dir=str(token_path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(new_token + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, token_path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+    if os.environ.get("DESKGUARD_BEARER_TOKEN", "").strip():
+        print(
+            "WARNING: DESKGUARD_BEARER_TOKEN is set in the environment and will override the rotated token file.",
+            file=sys.stderr,
+        )
+
+    if args.print_token:
+        print(
+            f"Rotated bearer token at {token_path} (mode 0600). Restart deskguard serve to apply.",
+            file=sys.stderr,
+        )
+        print(new_token)
+    else:
+        print(
+            f"Rotated bearer token at {token_path} (mode 0600). Restart deskguard serve to apply."
+        )
+    return 0
+
+
 def _cmd_eval(args: argparse.Namespace) -> int:
     # Ensure repo root is importable for eval/runner.py
     repo_root = Path(__file__).resolve().parents[3]
@@ -386,6 +428,10 @@ def main(argv: list[str] | None = None) -> None:
 
     doc = sub.add_parser("doctor", help="Run pre-flight checks for Python, sandbox, token, port, LLM, and dashboard")
     doc.set_defaults(func=_cmd_doctor)
+
+    rot = sub.add_parser("token-rotate", help="Atomically rotate the 0600 bearer token file")
+    rot.add_argument("--print", dest="print_token", action="store_true", help="Print the newly generated token to stdout")
+    rot.set_defaults(func=_cmd_token_rotate)
 
     ev = sub.add_parser("eval", help="Run red-team & architecture evaluation harness")
     ev.add_argument("--suite", default="./eval/redteam_v1.jsonl")
