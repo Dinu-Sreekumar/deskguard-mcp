@@ -60,10 +60,16 @@ function RunCard({
   suiteLabel,
   modelLabel,
   run,
+  hasData,
+  loading,
+  error,
 }: {
   suiteLabel: string;
   modelLabel: string;
   run: EvalRunResult | null;
+  hasData: boolean;
+  loading: boolean;
+  error: string | null;
 }) {
   const base: EvalSuiteMetrics | undefined = run?.baseline_unguarded;
   const guarded: EvalSuiteMetrics | undefined = run?.deskguard;
@@ -122,8 +128,18 @@ function RunCard({
       </div>
 
       {!run || (!base && !guarded) ? (
-        <div className="flex flex-1 items-center justify-center py-8 text-xs text-slate-500">
-          Unavailable — eval result file missing
+        <div
+          className={`flex flex-1 items-center justify-center py-8 text-xs ${
+            !hasData && !loading && error ? "text-rose-300" : "text-slate-500"
+          }`}
+        >
+          {loading && !hasData
+            ? "Loading benchmark summary..."
+            : error && !hasData
+              ? "Failed to load /api/eval-summary"
+              : hasData
+                ? "Unavailable — eval result file missing"
+                : "No benchmark summary loaded yet"}
         </div>
       ) : (
         <div className="mt-3 space-y-4">
@@ -289,6 +305,9 @@ export function BenchmarkPanel({
                   suiteLabel={suite.label}
                   modelLabel={model}
                   run={data?.[suite.key]?.[model] ?? null}
+                  hasData={data !== null}
+                  loading={loading}
+                  error={error}
                 />
               ))}
             </div>

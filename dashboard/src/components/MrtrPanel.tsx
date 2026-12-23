@@ -153,11 +153,22 @@ export function MrtrPanel({
       )}
 
       <div className="max-h-[460px] space-y-3 overflow-y-auto p-4">
-        {items.length === 0 && !loading ? (
-          <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-borderline py-10 text-center text-xs text-slate-500">
-            <ShieldCheck className="mb-2 h-6 w-6 text-emerald-500/60" />
-            <p>No {statusFilter === "PENDING" ? "pending" : ""} MRTR actions in queue.</p>
-          </div>
+        {items.length === 0 ? (
+          loading ? (
+            <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-borderline py-10 text-center text-xs text-slate-500">
+              <RefreshCw className="mb-2 h-5 w-5 animate-spin text-slate-500" />
+              <p>Loading MRTR actions...</p>
+            </div>
+          ) : error ? null : (
+            <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-borderline py-10 text-center text-xs text-slate-500">
+              <ShieldCheck className="mb-2 h-6 w-6 text-emerald-500/60" />
+              <p>
+                {statusFilter === "PENDING"
+                  ? "No pending MRTR actions in queue."
+                  : "No MRTR actions in queue."}
+              </p>
+            </div>
+          )
         ) : (
           items.map((item) => {
             const remaining = computeRemainingSeconds(

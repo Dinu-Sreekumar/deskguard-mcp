@@ -59,6 +59,23 @@ function statusIndicator(status: StreamStatus): {
   }
 }
 
+function emptyTraceMessage(status: StreamStatus): string {
+  switch (status) {
+    case "disconnected":
+      return "Disconnected. Sign in with a bearer token to stream tool_call events.";
+    case "unauthorized":
+      return "Unauthorized. Enter a valid bearer token to connect to the live stream.";
+    case "error":
+      return "Stream unavailable — attempting to reconnect...";
+    case "connecting":
+      return "Connecting to live event stream...";
+    case "paused":
+      return "Stream paused. Resume to display incoming tool_call events.";
+    default:
+      return "Waiting for tool_call events...";
+  }
+}
+
 export function TracePanel({
   events,
   status,
@@ -147,7 +164,7 @@ export function TracePanel({
         </div>
       </header>
 
-      {statusDetail && status === "error" && (
+      {statusDetail && (status === "error" || status === "unauthorized") && (
         <div className="border-b border-rose-500/30 bg-rose-500/10 px-4 py-1.5 text-[11px] text-rose-200">
           {statusDetail}
         </div>
@@ -163,7 +180,7 @@ export function TracePanel({
             <Activity className="mb-2 h-6 w-6 text-slate-600" />
             <p>
               {events.length === 0
-                ? "Waiting for tool_call events on GET /api/stream..."
+                ? emptyTraceMessage(effectiveStatus)
                 : "No events match the current filter."}
             </p>
           </div>

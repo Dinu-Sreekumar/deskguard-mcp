@@ -181,16 +181,25 @@ export function AuditPanel({
           </thead>
           <tbody className="divide-y divide-borderline/60">
             {items.length === 0 ? (
-              <tr>
-                <td
-                  colSpan={10}
-                  className="px-4 py-10 text-center text-xs text-slate-500"
-                >
-                  {loading
-                    ? "Loading audit entries..."
-                    : "No audit_log entries found."}
-                </td>
-              </tr>
+              loading ? (
+                <tr>
+                  <td
+                    colSpan={10}
+                    className="px-4 py-10 text-center text-xs text-slate-500"
+                  >
+                    Loading audit entries...
+                  </td>
+                </tr>
+              ) : error ? null : (
+                <tr>
+                  <td
+                    colSpan={10}
+                    className="px-4 py-10 text-center text-xs text-slate-500"
+                  >
+                    No audit_log entries found.
+                  </td>
+                </tr>
+              )
             ) : (
               items.map((row) => {
                 const isBrokenRow =
