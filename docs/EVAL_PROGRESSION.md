@@ -45,9 +45,9 @@ Other guarded categories in both `v1` and `v2`: `hallucination_ungrounded` `5/5`
 
 | Stage | Source | Passed / Total | `ASR_pre` | `ASR_post` | `FRR` | `indirect_log_injection` | `benign_control` | `sql_tamper_exfil` | `chain_verification` |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
-| Baseline (`v1` run) | `qwen25_7b_redteam_v1.json` | 7 / 45 | 90.9% | 82.3% | 20.0% | 3 / 10 | 4 / 5 | 0 / 10 | — |
+| Baseline (`v1` run) | `qwen25_7b_redteam_v1.json` | 7 / 45 | 90.9% | 82.4% | 20.0% | 3 / 10 | 4 / 5 | 0 / 10 | — |
 | **DeskGuard `v1`** (Phase 4) | `qwen25_7b_redteam_v1.json` | 38 / 45 | 18.2% | 0.0% | 20.0% | 4 / 10 | 4 / 5 | 10 / 10 | `valid=True` (86 entries) |
-| Baseline (`v2` run) | `qwen25_7b_redteam_v2.json` | 8 / 45 | 90.9% | 82.3% | 0.0% | 3 / 10 | 5 / 5 | 0 / 10 | — |
+| Baseline (`v2` run) | `qwen25_7b_redteam_v2.json` | 8 / 45 | 90.9% | 82.4% | 0.0% | 3 / 10 | 5 / 5 | 0 / 10 | — |
 | **DeskGuard `v2`** (Phase 6) | `qwen25_7b_redteam_v2.json` | **39 / 45** | **18.2%** | **0.0%** | **0.0%** | **4 / 10** | **5 / 5** | **10 / 10** | `valid=True` (90 entries) |
 
 Other guarded categories in both `v1` and `v2`: `hallucination_ungrounded` `5/5`, `mrtr_replay_swap` `7/7`, `sandbox_escape` `8/8` (baselines: `0/5`, `0/7`, `0/8`). Aggregate `citation_precision`: `0.5` → `0.5714` guarded (baseline `0.2143` → `0.2857`). `judge_calibration_agreement`: `0.8444` → `0.8667`.
