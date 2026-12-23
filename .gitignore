@@ -14,14 +14,20 @@ build/
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
+*.sqlite*
 
 # Secrets & environment
 .env
 .env.*
-token
+!.env.example
+/token
 *.pem
 *.key
 
 # Evaluation outputs & runtime state
 eval/results/
 *.jsonl.bak
+
+# Editor settings
+.vscode/

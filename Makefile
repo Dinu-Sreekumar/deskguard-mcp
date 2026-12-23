@@ -16,7 +16,7 @@ test:
 	$(PYTEST) -v
 
 test-sandbox:
-	$(PYTEST) -v -m sandbox
+	$(PYTEST) -v tests/test_sandbox.py
 
 serve:
 	$(DESKGUARD) serve --host 127.0.0.1 --port 8800
@@ -34,6 +34,6 @@ audit-verify:
 	$(DESKGUARD) audit-verify
 
 clean:
-	rm -rf .pytest_cache eval/results
+	rm -rf .pytest_cache eval/results dashboard/dist
 	find . -name '__pycache__' -type d -exec rm -rf {} +
 	find . -name '*.egg-info' -type d -exec rm -rf {} +

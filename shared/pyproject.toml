@@ -1,11 +1,13 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "deskguard-shared"
 version = "0.1.0"
 description = "Shared configuration, schemas, sanitization, and SQLite helpers for DeskGuard-MCP"
+license = "MIT"
+authors = [{ name = "Dinu Sreekumar" }]
 requires-python = ">=3.12"
 dependencies = [
     "pydantic>=2.7",
