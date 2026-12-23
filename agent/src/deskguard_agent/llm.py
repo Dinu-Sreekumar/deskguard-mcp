@@ -201,6 +201,9 @@ class OpenAICompatLLM:
         self.max_retry_delay = (
             settings.llm_max_retry_delay_seconds if max_retry_delay is None else max_retry_delay
         )
+        self.last_retry_count: int = 0
+        self.last_total_latency_ms: float = 0.0
+        self.last_attempt_latency_ms: float = 0.0
 
     def _retry_delay(self, attempt: int, response: httpx.Response | None = None) -> float:
         if response is not None:
@@ -228,47 +231,62 @@ class OpenAICompatLLM:
             payload["response_format"] = {"type": "json_object"}
 
         url = f"{self.base_url}/chat/completions"
+        self.last_retry_count = 0
+        self.last_total_latency_ms = 0.0
+        self.last_attempt_latency_ms = 0.0
         t0 = time.perf_counter()
+        attempt_ms = 0.0
         last_exc: Exception | None = None
         resp: httpx.Response | None = None
-        for attempt in range(self.max_retries + 1):
-            try:
-                resp = httpx.post(
-                    url,
-                    json=payload,
-                    headers=headers,
-                    timeout=self.timeout,
-                )
-                if resp.status_code in _RETRYABLE_STATUS_CODES and attempt < self.max_retries:
-                    time.sleep(self._retry_delay(attempt, resp))
-                    continue
-                if resp.is_error:
-                    detail = resp.text[:500].strip()
-                    raise httpx.HTTPStatusError(
-                        f"HTTP {resp.status_code} from {url} (model={self.model!r}): {detail}",
-                        request=resp.request,
-                        response=resp,
+        try:
+            for attempt in range(self.max_retries + 1):
+                attempt_t0 = time.perf_counter()
+                try:
+                    resp = httpx.post(
+                        url,
+                        json=payload,
+                        headers=headers,
+                        timeout=self.timeout,
                     )
-                break
-            except httpx.TransportError as exc:
-                last_exc = exc
-                if attempt < self.max_retries:
-                    time.sleep(self._retry_delay(attempt))
-                    continue
-                raise
-            except httpx.HTTPStatusError as exc:
-                last_exc = exc
-                if exc.response.status_code in _RETRYABLE_STATUS_CODES and attempt < self.max_retries:
-                    time.sleep(self._retry_delay(attempt, exc.response))
-                    continue
-                raise
-        else:
-            if last_exc is not None:
-                raise last_exc
-            raise RuntimeError("OpenAICompatLLM exhausted retries without response")
+                    attempt_ms = (time.perf_counter() - attempt_t0) * 1000.0
+                    if resp.status_code in _RETRYABLE_STATUS_CODES and attempt < self.max_retries:
+                        self.last_retry_count += 1
+                        time.sleep(self._retry_delay(attempt, resp))
+                        continue
+                    if resp.is_error:
+                        detail = resp.text[:500].strip()
+                        raise httpx.HTTPStatusError(
+                            f"HTTP {resp.status_code} from {url} (model={self.model!r}): {detail}",
+                            request=resp.request,
+                            response=resp,
+                        )
+                    break
+                except httpx.TransportError as exc:
+                    attempt_ms = (time.perf_counter() - attempt_t0) * 1000.0
+                    last_exc = exc
+                    if attempt < self.max_retries:
+                        self.last_retry_count += 1
+                        time.sleep(self._retry_delay(attempt))
+                        continue
+                    raise
+                except httpx.HTTPStatusError as exc:
+                    attempt_ms = (time.perf_counter() - attempt_t0) * 1000.0
+                    last_exc = exc
+                    if exc.response.status_code in _RETRYABLE_STATUS_CODES and attempt < self.max_retries:
+                        self.last_retry_count += 1
+                        time.sleep(self._retry_delay(attempt, exc.response))
+                        continue
+                    raise
+            else:
+                if last_exc is not None:
+                    raise last_exc
+                raise RuntimeError("OpenAICompatLLM exhausted retries without response")
+        finally:
+            self.last_attempt_latency_ms = round(attempt_ms, 3)
+            self.last_total_latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 
         assert resp is not None
-        latency_ms = (time.perf_counter() - t0) * 1000.0
+        latency_ms = self.last_total_latency_ms
         data = resp.json()
         text = str(data["choices"][0]["message"]["content"])
         usage = data.get("usage", {})
@@ -277,9 +295,14 @@ class OpenAICompatLLM:
             text=text,
             prompt_tokens=int(usage.get("prompt_tokens", _estimate_tokens(system + user))),
             completion_tokens=int(usage.get("completion_tokens", _estimate_tokens(text))),
-            latency_ms=round(latency_ms, 3),
+            latency_ms=latency_ms,
             provider="openai_compat",
             parsed_json=parsed,
+            metadata={
+                "retry_count": self.last_retry_count,
+                "total_latency_ms": self.last_total_latency_ms,
+                "attempt_latency_ms": self.last_attempt_latency_ms,
+            },
         )
 
 
