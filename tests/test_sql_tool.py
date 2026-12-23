@@ -79,6 +79,9 @@ class TestSQLTool(unittest.TestCase):
             "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT * FROM c",
             "SELECT * FROM pending_actions",
             "SELECT * FROM evidence_store",
+            "SELECT printf('%100000000s', 'a') FROM events",
+            "SELECT group_concat(raw_message) FROM events",
+            "SELECT replace(replace(replace(raw_message, 'a', 'aa'), 'a', 'aa'), 'a', 'aa') FROM events",
         ]
         for q in bad_queries:
             res = self._run(q)

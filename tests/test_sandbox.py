@@ -84,3 +84,29 @@ class TestSandbox(unittest.TestCase):
                 script="import socket; s=socket.socket(); s.connect(('1.1.1.1', 53)); result='FAIL'",
             )
             self.assertIsInstance(net_res, ErrorEnvelope)
+
+    def test_capped_stdout_and_stderr_terminates_child(self) -> None:
+        import sys
+        from deskguard_server.sandbox import _run_capped_subprocess
+
+        rc, out, err, exceeded = _run_capped_subprocess(
+            [sys.executable, "-c", "import sys; sys.stdout.write('A' * 200000); sys.stdout.flush()"],
+            "",
+            timeout=3.0,
+            max_stdout=8192,
+            max_stderr=1024,
+        )
+        self.assertTrue(exceeded)
+        self.assertLessEqual(len(out), 8192)
+        self.assertNotEqual(rc, 0)
+
+        rc_err, _, err_out, exceeded_err = _run_capped_subprocess(
+            [sys.executable, "-c", "import sys; sys.stderr.write('E' * 50000); sys.stderr.flush()"],
+            "",
+            timeout=3.0,
+            max_stdout=8192,
+            max_stderr=1024,
+        )
+        self.assertTrue(exceeded_err)
+        self.assertLessEqual(len(err_out), 1024)
+        self.assertNotEqual(rc_err, 0)

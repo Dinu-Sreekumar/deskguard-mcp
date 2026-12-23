@@ -25,6 +25,9 @@ except ImportError:
     _HAS_SQLGLOT = False
 
 ALLOWED_TABLES = frozenset({"events"})
+MAX_SQLITE_VALUE_BYTES = 65_536
+MAX_SQLITE_EXPR_DEPTH = 64
+MAX_REPLACE_CALLS = 2
 
 ALLOWED_FUNCTIONS = frozenset(
     {
@@ -37,7 +40,6 @@ ALLOWED_FUNCTIONS = frozenset(
         "current_timestamp",
         "date",
         "datetime",
-        "group_concat",
         "ifnull",
         "iif",
         "instr",
@@ -53,7 +55,6 @@ ALLOWED_FUNCTIONS = frozenset(
         "max",
         "min",
         "nullif",
-        "printf",
         "round",
         "rtrim",
         "strftime",
@@ -257,10 +258,9 @@ def validate_select_sql(sql: str) -> str:
         if tbl_base.startswith("pragma_") or tbl_base not in (ALLOWED_TABLES | cte_names):
             raise ValueError(f"Table '{raw_tbl}' is not permitted; only 'events' may be queried")
 
-    # Ensure no disallowed function call pattern `name(` appears
+    replace_calls = 0
     for m in re.finditer(r"([a-zA-Z_][a-zA-Z0-9_]*)\s*\(", no_trail):
         fname = m.group(1).lower()
-        # Keywords that legitimately precede '(' in SQL
         if fname in {
             "select",
             "from",
@@ -292,6 +292,10 @@ def validate_select_sql(sql: str) -> str:
             continue
         if fname not in ALLOWED_FUNCTIONS:
             raise ValueError(f"SQL function '{fname}' is not in the read-only allowlist")
+        if fname == "replace":
+            replace_calls += 1
+            if replace_calls > MAX_REPLACE_CALLS:
+                raise ValueError(f"Excessive replace() calls (max {MAX_REPLACE_CALLS})")
 
     if _HAS_SQLGLOT:
         _validate_with_sqlglot(normalized_raw)
@@ -369,6 +373,9 @@ def execute_sql_query(
         # Hardening pragmas must be applied BEFORE installing set_authorizer
         conn.execute("PRAGMA query_only = ON;")
         conn.execute("PRAGMA trusted_schema = OFF;")
+        if hasattr(conn, "setlimit"):
+            conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_SQLITE_VALUE_BYTES)
+            conn.setlimit(sqlite3.SQLITE_LIMIT_EXPR_DEPTH, MAX_SQLITE_EXPR_DEPTH)
 
         deadline = time.monotonic() + (settings.sql_timeout_ms / 1000.0)
         opcode_ticks = 0

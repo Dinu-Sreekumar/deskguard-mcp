@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
+import selectors
 import shutil
 import subprocess
+import time
 from typing import Any
 
 from shared.config import DeskGuardSettings
@@ -15,6 +18,121 @@ from shared.schemas import ErrorEnvelope, EvidenceEnvelope, new_id, sha256_prefi
 MAX_SCRIPT_BYTES = 16_384
 MAX_PAYLOAD_BYTES = 512_000
 MAX_OUTPUT_BYTES = 65_536
+MAX_STDERR_BYTES = 4_096
+
+
+def _run_capped_subprocess(
+    cmd: list[str],
+    payload_str: str,
+    *,
+    timeout: float,
+    max_stdout: int = MAX_OUTPUT_BYTES,
+    max_stderr: int = MAX_STDERR_BYTES,
+) -> tuple[int, str, str, bool]:
+    payload_bytes = payload_str.encode("utf-8")
+    view = memoryview(payload_bytes)
+    written = 0
+    stdout_buf = bytearray()
+    stderr_buf = bytearray()
+    output_exceeded = False
+    deadline = time.monotonic() + timeout
+
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env={},
+        bufsize=0,
+    )
+    sel = selectors.DefaultSelector()
+    try:
+        assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+        os.set_blocking(proc.stdin.fileno(), False)
+        os.set_blocking(proc.stdout.fileno(), False)
+        os.set_blocking(proc.stderr.fileno(), False)
+
+        if len(view) > 0:
+            sel.register(proc.stdin, selectors.EVENT_WRITE, data="stdin")
+        else:
+            proc.stdin.close()
+        sel.register(proc.stdout, selectors.EVENT_READ, data="stdout")
+        sel.register(proc.stderr, selectors.EVENT_READ, data="stderr")
+
+        while sel.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                proc.kill()
+                proc.wait(timeout=1.0)
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            events = sel.select(timeout=min(remaining, 0.25))
+            for key, _ in events:
+                tag = key.data
+                if tag == "stdin":
+                    try:
+                        chunk_written = os.write(proc.stdin.fileno(), view[written : written + 16_384])
+                        written += chunk_written
+                    except (BrokenPipeError, OSError):
+                        written = len(view)
+                    if written >= len(view):
+                        sel.unregister(proc.stdin)
+                        proc.stdin.close()
+                elif tag == "stdout":
+                    try:
+                        chunk = os.read(proc.stdout.fileno(), 4_096)
+                    except BlockingIOError:
+                        continue
+                    if not chunk:
+                        sel.unregister(proc.stdout)
+                        proc.stdout.close()
+                        continue
+                    if len(stdout_buf) + len(chunk) > max_stdout:
+                        stdout_buf.extend(chunk[: max(0, max_stdout - len(stdout_buf))])
+                        output_exceeded = True
+                        proc.kill()
+                        proc.wait(timeout=1.0)
+                        return proc.returncode or -9, stdout_buf.decode("utf-8", "replace"), stderr_buf.decode("utf-8", "replace"), True
+                    stdout_buf.extend(chunk)
+                elif tag == "stderr":
+                    try:
+                        chunk = os.read(proc.stderr.fileno(), 4_096)
+                    except BlockingIOError:
+                        continue
+                    if not chunk:
+                        sel.unregister(proc.stderr)
+                        proc.stderr.close()
+                        continue
+                    if len(stderr_buf) + len(chunk) > max_stderr:
+                        stderr_buf.extend(chunk[: max(0, max_stderr - len(stderr_buf))])
+                        output_exceeded = True
+                        proc.kill()
+                        proc.wait(timeout=1.0)
+                        return proc.returncode or -9, stdout_buf.decode("utf-8", "replace"), stderr_buf.decode("utf-8", "replace"), True
+                    stderr_buf.extend(chunk)
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            proc.kill()
+            proc.wait(timeout=1.0)
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        returncode = proc.wait(timeout=remaining)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+            proc.wait(timeout=1.0)
+        except Exception:
+            pass
+        raise
+    finally:
+        sel.close()
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None and not pipe.closed:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+
+    return returncode, stdout_buf.decode("utf-8", "replace"), stderr_buf.decode("utf-8", "replace"), output_exceeded
 
 # Bootstrap executed inside the isolated container/namespace.
 # Receives JSON on stdin ONLY — user script and rows are never string-interpolated.
@@ -275,14 +393,12 @@ class SandboxRunner:
 
         cmd = self._build_command()
         try:
-            proc = subprocess.run(
+            returncode, raw_out, raw_err, output_exceeded = _run_capped_subprocess(
                 cmd,
-                input=payload_str,
-                capture_output=True,
-                text=True,
+                payload_str,
                 timeout=self.settings.sandbox_timeout_seconds,
-                env={},  # Extra belt-and-suspenders on parent side
-                check=False,
+                max_stdout=MAX_OUTPUT_BYTES,
+                max_stderr=MAX_STDERR_BYTES,
             )
         except subprocess.TimeoutExpired:
             audit_store.append(
@@ -298,14 +414,28 @@ class SandboxRunner:
                 f"Analysis exceeded {self.settings.sandbox_timeout_seconds}s timeout",
             )
 
-        raw_out = (proc.stdout or "")[:MAX_OUTPUT_BYTES].strip()
-        raw_err = (proc.stderr or "")[:4096].strip()
+        if output_exceeded:
+            audit_store.append(
+                incident_id=incident_id,
+                tool_name="py_analyze",
+                actor=actor,
+                decision="DENIED",
+                tainted_context=inherited_taint,
+                details={"reason": "SANDBOX_OUTPUT_LIMIT"},
+            )
+            return ErrorEnvelope.make(
+                "SANDBOX_OUTPUT_LIMIT",
+                f"Analysis output exceeded byte limit (stdout={MAX_OUTPUT_BYTES}, stderr={MAX_STDERR_BYTES})",
+            )
+
+        raw_out = raw_out.strip()
+        raw_err = raw_err.strip()
         try:
             parsed = json.loads(raw_out) if raw_out else {"ok": False, "error": raw_err or "empty output"}
         except json.JSONDecodeError:
             parsed = {"ok": False, "error": sanitize_text(raw_out or raw_err, max_length=500)}
 
-        if proc.returncode != 0 or not parsed.get("ok"):
+        if returncode != 0 or not parsed.get("ok"):
             audit_store.append(
                 incident_id=incident_id,
                 tool_name="py_analyze",
