@@ -26,6 +26,7 @@ build/
 *.key
 
 # Evaluation outputs & runtime state
+.demo/
 eval/results/
 *.jsonl.bak
 
