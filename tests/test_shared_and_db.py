@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import tempfile
@@ -84,6 +85,112 @@ class TestSharedAndDB(unittest.TestCase):
             res = store.verify_chain()
             self.assertFalse(res.valid)
             self.assertEqual(res.broken_at_id, 1)
+
+    def test_audit_chain_detects_details_mutation_in_jsonl_and_db(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sdb = Path(tmp) / "state.db"
+            jsonl = Path(tmp) / "audit.jsonl"
+            store = AuditStore(sdb, jsonl)
+            store.append(
+                incident_id="inc_det",
+                tool_name="sql_query",
+                actor="agent:triage",
+                decision="ALLOWED",
+                tainted_context=True,
+                details={"rows": 3, "rule": "READ_ONLY_AST"},
+            )
+            store.append(
+                incident_id="inc_det",
+                tool_name="propose_action",
+                actor="agent:action",
+                decision="CHALLENGED",
+                tainted_context=True,
+                details={"action": "kill_pid", "target": "24190"},
+            )
+            self.assertTrue(store.verify_chain().valid)
+
+            # Mutate `details` in audit.jsonl -> verify_chain (used by audit-verify) must fail.
+            original_lines = jsonl.read_text(encoding="utf-8").splitlines()
+            first = json.loads(original_lines[0])
+            first["details"]["rows"] = 999
+            jsonl.write_text(
+                "\n".join([json.dumps(first)] + original_lines[1:]) + "\n",
+                encoding="utf-8",
+            )
+            jsonl_res = store.verify_chain()
+            self.assertFalse(jsonl_res.valid)
+            self.assertEqual(jsonl_res.broken_at_id, 1)
+            self.assertIn("audit.jsonl", jsonl_res.reason)
+
+            # Restore JSONL, then mutate details_json in state.db -> verify_chain must fail.
+            jsonl.write_text("\n".join(original_lines) + "\n", encoding="utf-8")
+            self.assertTrue(store.verify_chain().valid)
+
+            sconn = sqlite3.connect(str(sdb))
+            sconn.execute(
+                "UPDATE audit_log SET details_json = ? WHERE id = 2",
+                (json.dumps({"action": "kill_pid", "target": "1"}),),
+            )
+            sconn.commit()
+            sconn.close()
+            db_res = store.verify_chain()
+            self.assertFalse(db_res.valid)
+            self.assertEqual(db_res.broken_at_id, 2)
+
+    def test_sqlite_file_uri_quoting_handles_special_chars(self) -> None:
+        from deskguard_server.devdesk_bridge import read_workpulse_snapshot
+        from deskguard_server.sql_tool import execute_sql_query
+        from shared.devdesk_client import _read_workpulse_active_db
+
+        with tempfile.TemporaryDirectory() as tmp:
+            special_dir = Path(tmp) / "dir?mode=rw#frag%20end"
+            special_dir.mkdir()
+
+            tdb = special_dir / "telemetry?x=1#y%z.db"
+            init_telemetry_db(tdb)
+            conn = sqlite3.connect(str(tdb))
+            conn.execute(
+                "INSERT INTO events (source, severity, raw_message) VALUES (?, ?, ?)",
+                ("syslog", "INFO", "hello"),
+            )
+            conn.commit()
+            conn.close()
+
+            sdb = Path(tmp) / "state.db"
+            store = AuditStore(sdb)
+            cfg = load_settings(telemetry_db_path=tdb, state_db_path=sdb)
+            env = execute_sql_query(
+                settings=cfg,
+                audit_store=store,
+                incident_id="inc_uri",
+                sql="SELECT source, raw_message FROM events LIMIT 5",
+            )
+            self.assertEqual(len(env.rows), 1)
+            self.assertEqual(env.rows[0]["source"], "syslog")
+
+            wpdb = special_dir / "workpulse?a=1#b%c.db"
+            wconn = sqlite3.connect(str(wpdb))
+            wconn.execute(
+                """
+                CREATE TABLE sessions (
+                    id TEXT, title TEXT, duration_minutes INTEGER,
+                    started_at TEXT, ended_at TEXT, status TEXT, metadata_json TEXT
+                )
+                """
+            )
+            wconn.execute(
+                "INSERT INTO sessions VALUES ('s1', 'Focus', 25, '2026-01-01T00:00:00Z', NULL, 'ACTIVE', '{}')"
+            )
+            wconn.commit()
+            wconn.close()
+
+            wp_res = _read_workpulse_active_db(wpdb)
+            self.assertTrue(wp_res["available"])
+            self.assertEqual(wp_res["session"]["title"], "Focus")
+
+            bridge_rows = read_workpulse_snapshot(wpdb)
+            self.assertEqual(len(bridge_rows), 1)
+            self.assertEqual(bridge_rows[0]["id"], "s1")
 
     def test_schema_roundtrip(self) -> None:
         ev = EvidenceEnvelope(

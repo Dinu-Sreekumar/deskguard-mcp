@@ -236,7 +236,7 @@ def _read_workpulse_active_db(db_path: Path) -> dict[str, Any]:
             "reason": "db_not_found",
             "session": None,
         }
-    uri = f"file:{db_path.resolve().as_posix()}?mode=ro"
+    uri = f"file:{urllib.parse.quote(db_path.resolve().as_posix(), safe='/:')}?mode=ro"
     conn: sqlite3.Connection | None = None
     try:
         conn = sqlite3.connect(uri, uri=True, timeout=0.3)

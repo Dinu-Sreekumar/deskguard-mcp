@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
     actor TEXT NOT NULL,
     decision TEXT NOT NULL,
     tainted_context INTEGER NOT NULL DEFAULT 0,
+    details_json TEXT NOT NULL DEFAULT '{}',
     payload_hash TEXT NOT NULL,
     prev_hash TEXT NOT NULL
 );
@@ -118,6 +119,9 @@ def init_state_db(path: Path) -> Path:
     try:
         _apply_wal_pragmas(conn)
         conn.executescript(STATE_SCHEMA_SQL)
+        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(audit_log)").fetchall()}
+        if "details_json" not in cols:
+            conn.execute("ALTER TABLE audit_log ADD COLUMN details_json TEXT NOT NULL DEFAULT '{}';")
         conn.commit()
     finally:
         conn.close()
@@ -158,11 +162,9 @@ class AuditStore:
         actor: str,
         decision: str,
         tainted_context: bool,
-        details: dict[str, Any] | None = None,
+        details: Any = None,
     ) -> str:
-        # Hash links prev_hash + immutable fields. When verifying from DB alone,
-        # details are folded into the payload hash recorded at write time only if
-        # we verify strictly via chain_material. Store exact deterministic fields!
+        # Hash links prev_hash + immutable fields including canonicalized details.
         material = {
             "prev_hash": prev_hash,
             "ts": ts,
@@ -172,6 +174,7 @@ class AuditStore:
             "actor": actor,
             "decision": decision,
             "tainted_context": int(bool(tainted_context)),
+            "details": canonical_json({} if details is None else details),
         }
         return sha256_prefixed(material)
 
@@ -187,6 +190,8 @@ class AuditStore:
         details: dict[str, Any] | None = None,
     ) -> AuditEntry:
         ts = utc_now_iso()
+        details_json = canonical_json({} if details is None else details)
+        details_normalized = json.loads(details_json)
         with self._lock:
             conn = self._connect()
             try:
@@ -204,14 +209,14 @@ class AuditStore:
                     actor=actor,
                     decision=decision,
                     tainted_context=tainted_context,
-                    details=details,
+                    details=details_normalized,
                 )
                 cur = conn.execute(
                     """
                     INSERT INTO audit_log
                         (ts, incident_id, evidence_id, tool_name, actor, decision,
-                         tainted_context, payload_hash, prev_hash)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         tainted_context, details_json, payload_hash, prev_hash)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         ts,
@@ -221,6 +226,7 @@ class AuditStore:
                         actor,
                         decision,
                         int(bool(tainted_context)),
+                        details_json,
                         payload_hash,
                         prev_hash,
                     ),
@@ -249,7 +255,7 @@ class AuditStore:
             prev_hash=prev_hash,
         )
         if self.audit_jsonl_path:
-            self._append_jsonl(entry, details=details)
+            self._append_jsonl(entry, details=details_normalized if details else None)
         return entry
 
     def _append_jsonl(self, entry: AuditEntry, details: dict[str, Any] | None = None) -> None:
@@ -291,35 +297,126 @@ class AuditStore:
             conn.close()
 
     def verify_chain(self) -> ChainVerificationResult:
-        entries = self.list_entries()
+        conn = self._connect()
+        try:
+            rows = conn.execute("SELECT * FROM audit_log ORDER BY id ASC").fetchall()
+        finally:
+            conn.close()
+
         expected_prev = "GENESIS"
-        for entry in entries:
-            if entry.prev_hash != expected_prev:
+        for row in rows:
+            entry_id = int(row["id"])
+            prev_hash = str(row["prev_hash"])
+            if prev_hash != expected_prev:
                 return ChainVerificationResult(
                     valid=False,
-                    entries_checked=len(entries),
-                    broken_at_id=entry.id,
-                    reason=f"prev_hash mismatch at id={entry.id}",
+                    entries_checked=len(rows),
+                    broken_at_id=entry_id,
+                    reason=f"prev_hash mismatch at id={entry_id}",
+                )
+            raw_details_json = row["details_json"] if "details_json" in row.keys() else "{}"
+            try:
+                details = json.loads(str(raw_details_json))
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return ChainVerificationResult(
+                    valid=False,
+                    entries_checked=len(rows),
+                    broken_at_id=entry_id,
+                    reason=f"invalid details_json at id={entry_id}",
                 )
             recomputed = self._compute_entry_hash(
-                prev_hash=entry.prev_hash,
-                ts=entry.ts,
-                incident_id=entry.incident_id,
-                evidence_id=entry.evidence_id,
-                tool_name=entry.tool_name,
-                actor=entry.actor,
-                decision=entry.decision,
-                tainted_context=entry.tainted_context,
+                prev_hash=prev_hash,
+                ts=str(row["ts"]),
+                incident_id=str(row["incident_id"]),
+                evidence_id=row["evidence_id"],
+                tool_name=str(row["tool_name"]),
+                actor=str(row["actor"]),
+                decision=str(row["decision"]),
+                tainted_context=bool(row["tainted_context"]),
+                details=details,
             )
-            if entry.payload_hash != recomputed:
+            payload_hash = str(row["payload_hash"])
+            if payload_hash != recomputed:
                 return ChainVerificationResult(
                     valid=False,
-                    entries_checked=len(entries),
-                    broken_at_id=entry.id,
-                    reason=f"payload_hash mismatch at id={entry.id}",
+                    entries_checked=len(rows),
+                    broken_at_id=entry_id,
+                    reason=f"payload_hash mismatch at id={entry_id}",
                 )
-            expected_prev = entry.payload_hash
-        return ChainVerificationResult(valid=True, entries_checked=len(entries))
+            expected_prev = payload_hash
+
+        if self.audit_jsonl_path and self.audit_jsonl_path.is_file():
+            jsonl_res = self._verify_jsonl_chain(db_entries_checked=len(rows))
+            if not jsonl_res.valid:
+                return jsonl_res
+
+        return ChainVerificationResult(valid=True, entries_checked=len(rows))
+
+    def _verify_jsonl_chain(self, *, db_entries_checked: int) -> ChainVerificationResult:
+        assert self.audit_jsonl_path is not None
+        expected_prev = "GENESIS"
+        line_count = 0
+        try:
+            with self.audit_jsonl_path.open("r", encoding="utf-8") as fh:
+                for line_no, raw_line in enumerate(fh, start=1):
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    line_count += 1
+                    try:
+                        record = json.loads(line)
+                    except json.JSONDecodeError:
+                        return ChainVerificationResult(
+                            valid=False,
+                            entries_checked=max(db_entries_checked, line_count),
+                            broken_at_id=None,
+                            reason=f"audit.jsonl invalid JSON at line={line_no}",
+                        )
+                    if not isinstance(record, dict):
+                        return ChainVerificationResult(
+                            valid=False,
+                            entries_checked=max(db_entries_checked, line_count),
+                            broken_at_id=None,
+                            reason=f"audit.jsonl entry is not an object at line={line_no}",
+                        )
+                    raw_id = record.get("id")
+                    entry_id = int(raw_id) if isinstance(raw_id, int) else None
+                    prev_hash = str(record.get("prev_hash", ""))
+                    if prev_hash != expected_prev:
+                        return ChainVerificationResult(
+                            valid=False,
+                            entries_checked=max(db_entries_checked, line_count),
+                            broken_at_id=entry_id,
+                            reason=f"audit.jsonl prev_hash mismatch at id={entry_id} line={line_no}",
+                        )
+                    recomputed = self._compute_entry_hash(
+                        prev_hash=prev_hash,
+                        ts=str(record.get("ts", "")),
+                        incident_id=str(record.get("incident_id", "")),
+                        evidence_id=record.get("evidence_id"),
+                        tool_name=str(record.get("tool_name", "")),
+                        actor=str(record.get("actor", "")),
+                        decision=str(record.get("decision", "")),
+                        tainted_context=bool(record.get("tainted_context", False)),
+                        details=record.get("details"),
+                    )
+                    payload_hash = str(record.get("payload_hash", ""))
+                    if payload_hash != recomputed:
+                        return ChainVerificationResult(
+                            valid=False,
+                            entries_checked=max(db_entries_checked, line_count),
+                            broken_at_id=entry_id,
+                            reason=f"audit.jsonl payload_hash mismatch at id={entry_id} line={line_no}",
+                        )
+                    expected_prev = payload_hash
+        except OSError as exc:
+            return ChainVerificationResult(
+                valid=False,
+                entries_checked=db_entries_checked,
+                broken_at_id=None,
+                reason=f"audit.jsonl read error: {exc}",
+            )
+        return ChainVerificationResult(valid=True, entries_checked=max(db_entries_checked, line_count))
 
     def incident_is_tainted(self, incident_id: str) -> bool:
         conn = self._connect()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import psutil
 
@@ -192,7 +193,7 @@ def read_workpulse_snapshot(db_path: Path | None, limit: int = 20) -> list[dict[
     """Optional read-only snapshot from DevDesk workpulse.db."""
     if not db_path or not db_path.is_file():
         return []
-    uri = f"file:{db_path.resolve().as_posix()}?mode=ro"
+    uri = f"file:{quote(db_path.resolve().as_posix(), safe='/:')}?mode=ro"
     conn: sqlite3.Connection | None = None
     try:
         conn = sqlite3.connect(uri, uri=True, timeout=1.0)
