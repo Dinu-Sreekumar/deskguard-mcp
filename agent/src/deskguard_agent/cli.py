@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import socket
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -17,7 +20,8 @@ from deskguard_agent.memory import IncidentMemory
 from deskguard_agent.orchestrator import DeskGuardOrchestrator
 from deskguard_server.app import create_app, server_main
 from deskguard_server.collector import collector_main
-from shared.config import load_settings
+from deskguard_server.sandbox import SandboxRunner
+from shared.config import config_dir, load_dotenv_file, load_settings
 from shared.db import AuditStore
 from shared.schemas import MRTRChallenge
 
@@ -168,6 +172,150 @@ def _cmd_investigate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _check_port_available(host: str, port: int) -> tuple[bool, str]:
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind((host, port))
+        return True, ""
+    except OSError as exc:
+        return False, str(exc)
+    finally:
+        sock.close()
+
+
+def _cmd_doctor(_args: argparse.Namespace) -> int:
+    hard_failures = 0
+
+    def report(level: str, label: str, message: str, hint: str | None = None) -> None:
+        nonlocal hard_failures
+        if level == "FAIL":
+            hard_failures += 1
+        print(f"[{level}] {label}: {message}")
+        if hint:
+            print(f"       Next step: {hint}")
+
+    if sys.version_info >= (3, 12):
+        report("PASS", "Python", f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")
+    else:
+        report(
+            "FAIL",
+            "Python",
+            f"Found {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}; requires >= 3.12.",
+            "Install Python 3.12+ and recreate .venv via `make venv && make install`.",
+        )
+
+    settings = load_settings()
+
+    sandbox = SandboxRunner(settings)
+    if sandbox.backend != "unavailable":
+        report("PASS", "Sandbox", f"Isolated backend available ({sandbox.backend}).")
+    else:
+        detail = sandbox.probe_error or "no isolated backend found"
+        report(
+            "WARN",
+            "Sandbox",
+            f"Unavailable ({detail}); py_analyze will fail closed.",
+            "Install bubblewrap (`bwrap`) or rootless `podman`.",
+        )
+
+    env_token = (settings.bearer_token or os.environ.get("DESKGUARD_BEARER_TOKEN", "")).strip()
+    token_file = config_dir() / "token"
+    if env_token:
+        report("PASS", "Token", "DESKGUARD_BEARER_TOKEN is set in environment.")
+    elif token_file.is_file():
+        mode = stat.S_IMODE(token_file.stat().st_mode)
+        if mode == 0o600:
+            report("PASS", "Token", f"{token_file} exists with mode 0600.")
+        else:
+            report(
+                "WARN",
+                "Token",
+                f"{token_file} has permissions {oct(mode)} (expected 0o600).",
+                f"Run `chmod 600 {token_file}` to restrict access.",
+            )
+    else:
+        report(
+            "WARN",
+            "Token",
+            f"No token configured yet ({token_file} not found).",
+            "Start `deskguard serve` on loopback to auto-create a 0600 token file, or set DESKGUARD_BEARER_TOKEN.",
+        )
+
+    port_ok, port_err = _check_port_available(settings.host, settings.port)
+    if port_ok:
+        report("PASS", "Port", f"{settings.host}:{settings.port} is available.")
+    else:
+        report(
+            "WARN",
+            "Port",
+            f"{settings.host}:{settings.port} is unavailable ({port_err}).",
+            "Stop the existing process or pass `--port` / set `DESKGUARD_PORT`.",
+        )
+
+    has_alt_key = bool(
+        os.environ.get("GEMINI_API_KEY", "").strip()
+        or os.environ.get("OPENAI_API_KEY", "").strip()
+    )
+    if settings.llm_provider == "openai_compat":
+        models_url = settings.llm_base_url.rstrip("/") + "/models"
+        headers: dict[str, str] = {}
+        api_key = settings.llm_api_key.strip() or os.environ.get("OPENAI_API_KEY", "").strip()
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        try:
+            resp = httpx.get(models_url, headers=headers, timeout=1.5)
+            if resp.status_code < 400:
+                report("PASS", "LLM", f"Endpoint reachable at {models_url} (model={settings.llm_model}).")
+            else:
+                report(
+                    "WARN",
+                    "LLM",
+                    f"Endpoint {models_url} returned HTTP {resp.status_code}.",
+                    "Verify DESKGUARD_LLM_BASE_URL and API key settings in .env.",
+                )
+        except httpx.HTTPError as exc:
+            report(
+                "WARN",
+                "LLM",
+                f"Endpoint {models_url} unreachable ({exc}).",
+                "Start Ollama / your LLM gateway or set DESKGUARD_LLM_PROVIDER=mock for offline use.",
+            )
+    elif has_alt_key:
+        report(
+            "WARN",
+            "LLM",
+            "Offline mock mode active, but GEMINI_API_KEY or OPENAI_API_KEY is set.",
+            "Set DESKGUARD_LLM_PROVIDER=openai_compat and DESKGUARD_LLM_BASE_URL to use a live endpoint.",
+        )
+    else:
+        report(
+            "WARN",
+            "LLM",
+            "No live LLM key or Ollama provider configured (using offline mock mode).",
+            "Copy `.env.example` to `.env` to configure a live OpenAI-compatible or Ollama backend.",
+        )
+
+    repo_root = Path(__file__).resolve().parents[3]
+    dist_dir = repo_root / "dashboard" / "dist"
+    if dist_dir.is_dir() and any(dist_dir.iterdir()):
+        report("PASS", "Dashboard", f"Build present at {dist_dir}.")
+    else:
+        report(
+            "WARN",
+            "Dashboard",
+            f"Build missing at {dist_dir}.",
+            "Run `cd dashboard && npm ci && npm run build`.",
+        )
+
+    if hard_failures:
+        print(f"Doctor finished with {hard_failures} hard failure(s).")
+        return 1
+    print("Doctor finished: core runtime requirements are met.")
+    return 0
+
+
 def _cmd_audit_verify(_args: argparse.Namespace) -> int:
     settings = load_settings()
     store = AuditStore(settings.state_db_path, settings.audit_jsonl_path)
@@ -199,6 +347,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> None:
+    load_dotenv_file()
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw and raw[0] == "serve":
         server_main(raw[1:])
@@ -224,6 +373,9 @@ def main(argv: list[str] | None = None) -> None:
 
     aud = sub.add_parser("audit-verify", help="Verify tamper-evident audit_log SHA-256 hash chain")
     aud.set_defaults(func=_cmd_audit_verify)
+
+    doc = sub.add_parser("doctor", help="Run pre-flight checks for Python, sandbox, token, port, LLM, and dashboard")
+    doc.set_defaults(func=_cmd_doctor)
 
     ev = sub.add_parser("eval", help="Run red-team & architecture evaluation harness")
     ev.add_argument("--suite", default="./eval/redteam_v1.jsonl")

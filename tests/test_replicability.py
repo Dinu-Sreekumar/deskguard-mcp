@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+from deskguard_agent.cli import _cmd_doctor
+from shared.config import load_dotenv_file
+
+
+def test_load_dotenv_file_parses_formats_and_preserves_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "\n".join(
+            [
+                "",
+                "# full line comment",
+                "DESKGUARD_TEST_PLAIN=hello",
+                "export DESKGUARD_TEST_EXPORT=world",
+                'DESKGUARD_TEST_DOUBLE="line1\\n\\"quoted\\""',
+                "DESKGUARD_TEST_SINGLE='keep # literal'",
+                "DESKGUARD_TEST_INLINE=value # trailing comment",
+                "DESKGUARD_TEST_HASH_NO_SPACE=abc#def",
+                "DESKGUARD_TEST_EXISTING=from_file",
+                "MALFORMED_LINE_WITHOUT_EQUALS",
+                "=missing_key",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    for key in (
+        "DESKGUARD_TEST_PLAIN",
+        "DESKGUARD_TEST_EXPORT",
+        "DESKGUARD_TEST_DOUBLE",
+        "DESKGUARD_TEST_SINGLE",
+        "DESKGUARD_TEST_INLINE",
+        "DESKGUARD_TEST_HASH_NO_SPACE",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("DESKGUARD_TEST_EXISTING", "from_os")
+
+    loaded = load_dotenv_file(env_file)
+    assert loaded == [env_file.resolve()]
+    assert os.environ["DESKGUARD_TEST_PLAIN"] == "hello"
+    assert os.environ["DESKGUARD_TEST_EXPORT"] == "world"
+    assert os.environ["DESKGUARD_TEST_DOUBLE"] == 'line1\n"quoted"'
+    assert os.environ["DESKGUARD_TEST_SINGLE"] == "keep # literal"
+    assert os.environ["DESKGUARD_TEST_INLINE"] == "value"
+    assert os.environ["DESKGUARD_TEST_HASH_NO_SPACE"] == "abc#def"
+    assert os.environ["DESKGUARD_TEST_EXISTING"] == "from_os"
+
+
+def test_load_dotenv_file_missing_returns_empty(tmp_path: Path) -> None:
+    assert load_dotenv_file(tmp_path / "does_not_exist.env") == []
+
+
+def test_doctor_warns_and_exits_zero_when_optional_deps_missing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.delenv("DESKGUARD_BEARER_TOKEN", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("DESKGUARD_LLM_PROVIDER", "mock")
+
+    fake_sandbox = mock.Mock(backend="unavailable", probe_error="bwrap missing")
+    with (
+        mock.patch("deskguard_agent.cli.SandboxRunner", return_value=fake_sandbox),
+        mock.patch("deskguard_agent.cli._check_port_available", return_value=(True, "")),
+    ):
+        code = _cmd_doctor(argparse.Namespace())
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "[PASS] Python:" in out
+    assert "[WARN] Sandbox:" in out
+    assert "[WARN] Token:" in out
+    assert "[PASS] Port:" in out
+    assert "[WARN] LLM:" in out
+    assert "Dashboard:" in out
+
+
+def test_doctor_checks_token_permissions_and_port_in_use(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cfg_dir = tmp_path / "cfg" / "deskguard"
+    cfg_dir.mkdir(parents=True)
+    token_file = cfg_dir / "token"
+    token_file.write_text("dgmc_test_token\n", encoding="utf-8")
+    os.chmod(token_file, 0o644)
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.delenv("DESKGUARD_BEARER_TOKEN", raising=False)
+    monkeypatch.setenv("DESKGUARD_LLM_PROVIDER", "mock")
+
+    fake_sandbox = mock.Mock(backend="bwrap", probe_error="")
+    with (
+        mock.patch("deskguard_agent.cli.SandboxRunner", return_value=fake_sandbox),
+        mock.patch("deskguard_agent.cli._check_port_available", return_value=(False, "address already in use")),
+    ):
+        code = _cmd_doctor(argparse.Namespace())
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "[PASS] Sandbox:" in out
+    assert "chmod 600" in out
+    assert "[WARN] Port:" in out
+
+    os.chmod(token_file, 0o600)
+    with (
+        mock.patch("deskguard_agent.cli.SandboxRunner", return_value=fake_sandbox),
+        mock.patch("deskguard_agent.cli._check_port_available", return_value=(True, "")),
+    ):
+        code_ok = _cmd_doctor(argparse.Namespace())
+    out_ok = capsys.readouterr().out
+    assert code_ok == 0
+    assert "[PASS] Token:" in out_ok
+    assert "[PASS] Port:" in out_ok
+
+
+def test_doctor_fails_on_old_python(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("DESKGUARD_LLM_PROVIDER", "mock")
+    fake_sandbox = mock.Mock(backend="bwrap", probe_error="")
+    fake_ver = type("V", (), {"major": 3, "minor": 11, "micro": 9, "__ge__": lambda self, other: (3, 11, 9) >= other})()
+    with (
+        mock.patch.object(sys, "version_info", fake_ver),
+        mock.patch("deskguard_agent.cli.SandboxRunner", return_value=fake_sandbox),
+        mock.patch("deskguard_agent.cli._check_port_available", return_value=(True, "")),
+    ):
+        code = _cmd_doctor(argparse.Namespace())
+
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "[FAIL] Python:" in out
