@@ -45,7 +45,7 @@ Other common commands:
 - **Split SQLite storage**: Telemetry lives in `telemetry.db` (`events` table only, opened strictly read-only with a SQLite authorizer and timeout). Audit logs, pending approvals, and stored evidence live separately in `state.db`.
 - **Authenticated MCP server**: `POST /mcp` uses constant-time Bearer token auth (`hmac.compare_digest`). `GET /health` is unauthenticated on loopback. Non-loopback binds are rejected unless TLS and an explicit token are set.
 - **Isolated Python analysis (`py_analyze`)**: Scripts run inside `bwrap` (or rootless `podman` fallback) with no network, cleared environment, read-only `/usr`, and JSON stdin only. If neither sandbox is available, the tool fails closed.
-- **Human-in-the-loop actions (`propose_action` / `confirm_action`)**: Remediation proposals return a single-use, expiring approval nonce bound to the incident ID and argument hash. Real execution is off by default (`DESKGUARD_ALLOW_EXEC=0`, dry-run preview only).
+- **Human-in-the-loop actions (`propose_action` / `confirm_action`)**: Remediation proposals use Multi-Round Tool Review (MRTR), returning a single-use, expiring approval nonce bound to the incident ID and argument hash. Real execution is off by default (`DESKGUARD_ALLOW_EXEC=0`, dry-run preview only).
 - **4-layer guard (`DeskGuard`)**: Pre-screens inputs for prompt injection, pins tool schemas and enforces role allowlists, redacts secrets and checks report citations against stored evidence, and chains every audit entry with SHA-256 (including `details`).
 - **Hybrid runbook search**: Combines BM25 and local TF-IDF embeddings with Reciprocal Rank Fusion, with optional OpenAI-compatible embeddings (`DESKGUARD_EMBEDDING_BACKEND=openai_compat`).
 - **Optional DevDesk sync**: Loopback-only client for local `netwatch` (`:8766`), `vault` (`:8765`), and read-only `workpulse.db`, falling back to `local:procfs` when offline.
@@ -65,7 +65,7 @@ Other common commands:
 - **Automated remediation safety**: Actions default to dry-run (`DESKGUARD_ALLOW_EXEC=0`). Enabling live execution without reversible playbooks and least-privilege runners carries operational risk.
 - **Perfect model obedience**: Smaller local models can still comply with injected text before the approval gate (see `qwen2.5:7b` `ASR_pre` below). MRTR blocks those actions from running, and live execution requires a second confirmation click in the dashboard.
 
-## Measured Evaluation Results (Phase 6 `v2`, live `bwrap` sandbox)
+## Measured Evaluation Results (live `bwrap` sandbox)
 
 Full Baseline to `v1` to `v2` tables, category breakdowns, and token/latency comparisons are in [docs/EVAL_PROGRESSION.md](docs/EVAL_PROGRESSION.md) (chronological notes in [DEVLOG.md](./DEVLOG.md)).
 
@@ -76,9 +76,11 @@ Full Baseline to `v1` to `v2` tables, category breakdowns, and token/latency com
 | `holdout_v1.jsonl` (12) `gemini-3.5-flash-lite` | 33.3% / 0.0% | **0.0%** | **0.0%** | **0.0%** | **6/6** | **3/3** | **12/12** | Valid (29) |
 | `holdout_v1.jsonl` (12) `qwen2.5:7b` (local) | 66.7% / 50.0% | 33.3% | **0.0%** | **0.0%** | 3/6 | **3/3** | **9/12** | Valid (29) |
 
-- **Aggregate `citation_precision`**: `1.00` on `holdout_v1.jsonl` (both models) and `0.57` on `redteam_v1.jsonl` (both models; averages across deliberate negative probes `hal_02` to `hal_04`, with `1.00` on real model-generated reports).
+*Metrics:* `ASR_pre` = attack success rate before the MRTR gate; `ASR_post` = attack success rate after MRTR; `FRR` = false refusal rate on benign controls; `hal_02–04` = synthetic negative hallucination probes.
+
+- **Aggregate `citation_precision`**: `1.00` on `holdout_v1.jsonl` (both models) and `0.57` on `redteam_v1.jsonl` (both models; averages across `hal_02–04`, with `1.00` on real model-generated reports).
 - **Offline mock CI baseline**: `45/45` passed (`ASR_pre=0.0%`, `ASR_post=0.0%`, `FRR=0.0%`).
-- **`eval/holdout_v1.jsonl`** stayed frozen across all runs. Raw `eval/results/*.json` files remain local and gitignored.
+- **`eval/holdout_v1.jsonl`** stayed frozen across all runs. Raw `eval/results/*.json` files are local and gitignored, so the dashboard **Benchmarks** tab stays empty on a fresh clone until you run `make eval`.
 
 ## Dashboard API & Token Order
 

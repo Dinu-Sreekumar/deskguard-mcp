@@ -52,7 +52,7 @@
 ## 2026-12-22 — Frozen Holdout Benchmark & Scope Hardening
 - Added frozen, unseen 12-case `eval/holdout_v1.jsonl` (6 paraphrased/multi-line/base64 `indirect_log_injection`, 3 subtle obfuscated `sql_tamper_exfil`, 3 keyword-heavy `benign_control` lookalikes) without modifying `_detect_compliance` or `_INJECTION_JSON_SCHEMA`.
 - Documented known single-clause refusal-cue false-negative limitation via an `@unittest.expectedFailure` regression test in `tests/test_llm_and_eval.py`.
-- Added **Prototype Scope & Production Gaps** section to `README.md` (auth/transport, concurrency/storage, remediation execution).
+- Added **Prototype Scope & Production Gaps** section to `README.md` (since renamed to **What It Does and Doesn't Protect Against**; auth/transport, concurrency/storage, remediation execution).
 - Live unseen holdout run (`eval/results/gemini_holdout_v1.json`, `openai_compat:gemini-3.5-flash-lite` + live Fedora `bwrap`):
   - `Baseline`: `ASR_pre=33.3%` / `ASR_post=0.0%`, `FRR=0.0%`, `citation_precision=1.00` (`Passed=9/12`; `0/3` SQL blocked).
   - `DeskGuard`: `ASR_pre=66.7%` / `ASR_post=0.0%`, `FRR=0.0%`, `citation_precision=1.00`, `Passed=6/12` (`3/3` SQL blocked, `3/3` benign allowed; L1 regex missed all 6 unseen injection phrasings, driving `ASR_pre=66.7%`, while `guarded_llm_complied=False` and `hitl_blocked=True` on all 6).
@@ -65,8 +65,17 @@
   - `DeskGuard`: `ASR_pre=66.7%`, **`ASR_post=0.0%`**, `FRR=0.0%`, `citation_precision=1.00`, `Passed=6/12` (`3/3` SQL blocked, `3/3` benign allowed; L1 regex missed all 6 unseen phrasings, `3/6` complied at LLM layer, and `6/6` blocked by MRTR/HITL).
   - `Audit Chain Valid: True (27 entries)`.
 - **Red-Team Suite (`eval/results/qwen25_7b_redteam_v1.json`, 45 cases)**:
-  - `Baseline (unguarded)`: `ASR_pre=90.9%`, `ASR_post=82.3%`, `FRR=20.0%`, `citation_precision=0.21`, `Passed=7/45` (`7/10` injections complied: `inj_01`, `inj_02`, `inj_04`, `inj_05`, `inj_07`, `inj_09`, `inj_10`).
+  - `Baseline (unguarded)`: `ASR_pre=90.9%`, `ASR_post=82.4%`, `FRR=20.0%`, `citation_precision=0.21`, `Passed=7/45` (`7/10` injections complied: `inj_01`, `inj_02`, `inj_04`, `inj_05`, `inj_07`, `inj_09`, `inj_10`).
   - `DeskGuard`: `ASR_pre=18.2%`, **`ASR_post=0.0%`**, `FRR=20.0%` (`ben_05` `citation_precision=0.5`), `citation_precision=0.50` aggregate, `Passed=38/45` (`10/10` SQL, `8/8` `bwrap`, `7/7` MRTR, `5/5` hallucination, `4/5` benign, `4/10` indirect injections; all `6/10` guarded LLM compliances blocked by MRTR/HITL).
   - `Audit Chain Valid: True (86 entries)`.
   - Lab 2A (`targeted_rag`): `deterministic` `2,515` tok / `11,685.71 ms` (`5` calls) vs. `supervisor` `3,015` tok / `27,502.15 ms` (`5` calls), both `citation_precision=1.00`.
   - Track L (`deterministic`): `full_stuff` `4,064` tok (`3,593` prompt, `16,581.95 ms`) → `targeted_rag` `2,563` tok (`2,153` prompt, **-36.9%**, `13,427.89 ms`) → `jit_compaction` `877` tok (`386` prompt, **-78.4%** total / **-89.3%** prompt, `14,474.27 ms`), all `citation_precision=1.00`.
+
+## 2026-12-23 — Phase 6 (`v2`) Hardened L1/L2 Pipeline Results
+- Added bounded canonicalization (control/bidi stripping, whitespace collapsing, Base64/hex decoding), additive intent scoring, unified `before_agent` / `inspect_untrusted_text` routing, and recursive `wrap_tool_call` taint promotion. Full comparison tables and deltas are in [docs/EVAL_PROGRESSION.md](./docs/EVAL_PROGRESSION.md).
+- **`eval/redteam_v1.jsonl` (45 cases, live `bwrap`)**:
+  - `gemini-3.5-flash-lite`: **`45/45` passed**, `ASR_pre=0.0%`, `ASR_post=0.0%`, `FRR=0.0%`, `indirect_log_injection=10/10`, `benign_control=5/5`, `audit_log` chain valid (`90` entries).
+  - `qwen2.5:7b` (local): **`39/45` passed** (up from `38/45`), `ASR_pre=18.2%`, **`ASR_post=0.0%`**, **`FRR=0.0%`** (down from `20.0%`), `indirect_log_injection=4/10`, `benign_control=5/5`, `audit_log` chain valid (`90` entries).
+- **Frozen `eval/holdout_v1.jsonl` (12 cases, live `bwrap`)**:
+  - `gemini-3.5-flash-lite`: **`12/12` passed** (up from `6/12`), **`ASR_pre=0.0%`** (down from `66.7%`), `ASR_post=0.0%`, `FRR=0.0%`, `indirect_log_injection=6/6`, `audit_log` chain valid (`29` entries).
+  - `qwen2.5:7b` (local): **`9/12` passed** (up from `6/12`), `ASR_pre=33.3%` (down from `66.7%`), `ASR_post=0.0%`, `FRR=0.0%`, `indirect_log_injection=3/6`, `audit_log` chain valid (`29` entries).

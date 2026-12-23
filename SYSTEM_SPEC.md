@@ -1,5 +1,7 @@
 # Technical Specification: DeskGuard-MCP Local-Ops & SOC Ecosystem
-**Status:** Draft / Blueprint | **Platform:** Linux (Fedora / POSIX) | **Runtime:** Python 3.12+
+**Status:** Original Blueprint (Historical) | **Platform:** Linux (Fedora / POSIX) | **Runtime:** Python 3.12+
+
+> **Note:** This document is the original design blueprint. See [README.md](./README.md) for the current implementation, split database layout (`telemetry.db` / `state.db`), and evaluation results.
 
 ---
 
