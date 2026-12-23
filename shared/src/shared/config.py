@@ -62,8 +62,60 @@ def is_loopback_host(host: str) -> bool:
         return False
 
 
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[3]
+
+
+def _parse_dotenv_value(raw: str) -> str:
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+        quote_char = value[0]
+        inner = value[1:-1]
+        if quote_char == '"':
+            inner = inner.replace('\\"', '"').replace("\\n", "\n").replace("\\\\", "\\")
+        return inner
+    for idx, ch in enumerate(value):
+        if ch == "#" and idx > 0 and value[idx - 1].isspace():
+            return value[:idx].rstrip()
+    return value
+
+
+def load_dotenv_file(path: Path | None = None) -> list[Path]:
+    if path is not None:
+        candidates = [Path(path)]
+    else:
+        candidates = [Path.cwd() / ".env", _repo_root() / ".env"]
+
+    loaded: list[Path] = []
+    seen: set[Path] = set()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if resolved in seen or not resolved.is_file():
+            continue
+        seen.add(resolved)
+        try:
+            text = resolved.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if stripped.startswith("export "):
+                stripped = stripped[7:].strip()
+            if "=" not in stripped:
+                continue
+            key, raw_val = stripped.split("=", 1)
+            key = key.strip()
+            if not key or key in os.environ:
+                continue
+            os.environ[key] = _parse_dotenv_value(raw_val)
+        loaded.append(resolved)
+    return loaded
+
+
 def _default_runbooks_dir() -> Path:
-    repo_candidate = Path(__file__).resolve().parents[3] / "data" / "runbooks"
+    repo_candidate = _repo_root() / "data" / "runbooks"
     if repo_candidate.exists():
         return repo_candidate
     return data_dir() / "runbooks"

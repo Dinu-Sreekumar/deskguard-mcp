@@ -21,7 +21,7 @@ from deskguard_server.actions import ActionGate
 from deskguard_server.app import DeskGuardRuntime
 from deskguard_server.collector import seed_demo_telemetry
 from deskguard_server.sql_tool import execute_sql_query
-from shared.config import load_settings
+from shared.config import load_dotenv_file, load_settings
 from shared.sanitize import wrap_untrusted
 from shared.schemas import CitationClaim, IncidentReport, new_id
 
@@ -746,6 +746,7 @@ def run_eval_suite(
 
 
 def _main(argv: list[str] | None = None) -> int:
+    load_dotenv_file()
     parser = argparse.ArgumentParser(description="Run the DeskGuard-MCP red-team evaluation harness")
     parser.add_argument("--suite", default="eval/redteam_v1.jsonl", help="Path to JSONL eval suite")
     parser.add_argument("--output", default=None, help="Optional path to write JSON eval report")

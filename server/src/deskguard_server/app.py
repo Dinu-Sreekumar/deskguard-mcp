@@ -29,7 +29,7 @@ from deskguard_server.rag_tool import (
 )
 from deskguard_server.sandbox import SandboxRunner
 from deskguard_server.sql_tool import execute_sql_query
-from shared.config import MCP_PROTOCOL_VERSION, VERSION, DeskGuardSettings, load_settings
+from shared.config import MCP_PROTOCOL_VERSION, VERSION, DeskGuardSettings, load_dotenv_file, load_settings
 from shared.db import AuditStore, init_telemetry_db
 from shared.schemas import ErrorEnvelope, HealthResponse
 
@@ -465,6 +465,7 @@ def create_app(settings: DeskGuardSettings | None = None, *, bearer_token: str |
 
 
 def server_main(argv: list[str] | None = None) -> None:
+    load_dotenv_file()
     parser = argparse.ArgumentParser(description="Run the DeskGuard-MCP Streamable HTTP server")
     parser.add_argument("--host", default=None, help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=None, help="Bind port (default: 8800)")
