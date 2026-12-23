@@ -50,7 +50,7 @@ export function MrtrPanel({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [submitting, setSubmitting] = useState<Record<string, "confirm" | "deny" | null>>({});
   const [feedback, setFeedback] = useState<Record<string, CardFeedback>>({});
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copyState, setCopyState] = useState<{ key: string; ok: boolean } | null>(null);
   const [armedLiveNonce, setArmedLiveNonce] = useState<string | null>(null);
 
   useEffect(() => {
@@ -60,11 +60,19 @@ export function MrtrPanel({
     return () => window.clearInterval(timer);
   }, []);
 
-  const handleCopy = (key: string, value: string) => {
-    void navigator.clipboard?.writeText(value);
-    setCopiedKey(key);
+  const handleCopy = async (key: string, value: string) => {
+    let ok = false;
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(value);
+        ok = true;
+      } catch {
+        ok = false;
+      }
+    }
+    setCopyState({ key, ok });
     window.setTimeout(() => {
-      setCopiedKey((current) => (current === key ? null : current));
+      setCopyState((current) => (current?.key === key ? null : current));
     }, 1500);
   };
 
@@ -265,14 +273,21 @@ export function MrtrPanel({
                     </span>
                     <button
                       type="button"
-                      onClick={() => handleCopy(`nonce-${item.nonce}`, item.nonce)}
+                      onClick={() => void handleCopy(`nonce-${item.nonce}`, item.nonce)}
                       className="text-slate-500 hover:text-cyan-300"
                       title="Copy nonce"
+                      aria-label="Copy nonce"
                     >
                       <Copy className="h-3 w-3" />
                     </button>
-                    {copiedKey === `nonce-${item.nonce}` && (
-                      <span className="text-[10px] text-emerald-400">copied</span>
+                    {copyState?.key === `nonce-${item.nonce}` && (
+                      <span
+                        className={`text-[10px] ${
+                          copyState.ok ? "text-emerald-400" : "text-rose-400"
+                        }`}
+                      >
+                        {copyState.ok ? "copied" : "failed"}
+                      </span>
                     )}
                   </div>
                 </div>
@@ -297,15 +312,22 @@ export function MrtrPanel({
                     <button
                       type="button"
                       onClick={() =>
-                        handleCopy(`hash-${item.nonce}`, item.args_hash)
+                        void handleCopy(`hash-${item.nonce}`, item.args_hash)
                       }
                       className="text-slate-500 hover:text-cyan-300"
                       title="Copy full args_hash"
+                      aria-label="Copy full args_hash"
                     >
                       <Copy className="h-3 w-3" />
                     </button>
-                    {copiedKey === `hash-${item.nonce}` && (
-                      <span className="text-[10px] text-emerald-400">copied</span>
+                    {copyState?.key === `hash-${item.nonce}` && (
+                      <span
+                        className={`text-[10px] ${
+                          copyState.ok ? "text-emerald-400" : "text-rose-400"
+                        }`}
+                      >
+                        {copyState.ok ? "copied" : "failed"}
+                      </span>
                     )}
                   </div>
 

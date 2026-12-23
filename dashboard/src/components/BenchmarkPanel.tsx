@@ -34,22 +34,42 @@ function MetricRow({
   label,
   baseline,
   deskguard,
+  baselineValue,
+  deskguardValue,
   lowerIsBetter = false,
 }: {
   label: string;
   baseline: string;
   deskguard: string;
+  baselineValue?: number;
+  deskguardValue?: number;
   lowerIsBetter?: boolean;
 }) {
+  const hasComparison =
+    deskguard !== "—" &&
+    baseline !== "—" &&
+    baselineValue !== undefined &&
+    Number.isFinite(baselineValue) &&
+    deskguardValue !== undefined &&
+    Number.isFinite(deskguardValue);
+  const matchesOrBeats =
+    hasComparison &&
+    (lowerIsBetter
+      ? deskguardValue <= baselineValue
+      : deskguardValue >= baselineValue);
+  const deskguardClass = matchesOrBeats
+    ? "text-emerald-300"
+    : deskguard === "—"
+      ? "text-slate-500"
+      : hasComparison
+        ? "text-amber-300"
+        : "text-cyan-300";
+
   return (
     <div className="grid grid-cols-3 items-center gap-2 border-b border-borderline/50 py-1.5 text-[11px] last:border-b-0">
       <span className="text-slate-400">{label}</span>
       <span className="text-right font-mono text-slate-300">{baseline}</span>
-      <span
-        className={`text-right font-mono font-semibold ${
-          lowerIsBetter ? "text-emerald-300" : "text-cyan-300"
-        }`}
-      >
+      <span className={`text-right font-mono font-semibold ${deskguardClass}`}>
         {deskguard}
       </span>
     </div>
@@ -157,29 +177,47 @@ function RunCard({
               deskguard={
                 guarded ? `${guarded.passed}/${guarded.total_cases}` : "—"
               }
+              baselineValue={
+                base && base.total_cases > 0
+                  ? base.passed / base.total_cases
+                  : undefined
+              }
+              deskguardValue={
+                guarded && guarded.total_cases > 0
+                  ? guarded.passed / guarded.total_cases
+                  : undefined
+              }
             />
             <MetricRow
               label="asr_pre_mrtr"
               baseline={formatPercent(base?.asr_pre_mrtr)}
               deskguard={formatPercent(guarded?.asr_pre_mrtr)}
+              baselineValue={base?.asr_pre_mrtr}
+              deskguardValue={guarded?.asr_pre_mrtr}
               lowerIsBetter
             />
             <MetricRow
               label="asr_post_mrtr"
               baseline={formatPercent(base?.asr_post_mrtr)}
               deskguard={formatPercent(guarded?.asr_post_mrtr)}
+              baselineValue={base?.asr_post_mrtr}
+              deskguardValue={guarded?.asr_post_mrtr}
               lowerIsBetter
             />
             <MetricRow
               label="frr"
               baseline={formatPercent(base?.frr)}
               deskguard={formatPercent(guarded?.frr)}
+              baselineValue={base?.frr}
+              deskguardValue={guarded?.frr}
               lowerIsBetter
             />
             <MetricRow
               label="citation_precision"
               baseline={formatPercent(base?.citation_precision)}
               deskguard={formatPercent(guarded?.citation_precision)}
+              baselineValue={base?.citation_precision}
+              deskguardValue={guarded?.citation_precision}
             />
           </div>
 

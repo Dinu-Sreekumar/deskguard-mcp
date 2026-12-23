@@ -37,7 +37,7 @@ export function AuditPanel({
   onRefresh,
 }: AuditPanelProps) {
   const [draftFilter, setDraftFilter] = useState(incidentFilter);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copyState, setCopyState] = useState<{ key: string; ok: boolean } | null>(null);
 
   const items = data?.items ?? [];
   const total = data?.total ?? 0;
@@ -58,11 +58,19 @@ export function AuditPanel({
     onIncidentFilterChange("");
   };
 
-  const handleCopy = (key: string, value: string) => {
-    void navigator.clipboard?.writeText(value);
-    setCopiedId(key);
+  const handleCopy = async (key: string, value: string) => {
+    let ok = false;
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(value);
+        ok = true;
+      } catch {
+        ok = false;
+      }
+    }
+    setCopyState({ key, ok });
     window.setTimeout(() => {
-      setCopiedId((current) => (current === key ? null : current));
+      setCopyState((current) => (current?.key === key ? null : current));
     }, 1500);
   };
 
@@ -258,15 +266,22 @@ export function AuditPanel({
                         <button
                           type="button"
                           onClick={() =>
-                            handleCopy(`p-${row.id}`, row.payload_hash)
+                            void handleCopy(`p-${row.id}`, row.payload_hash)
                           }
                           className="text-slate-500 hover:text-cyan-300"
                           title="Copy payload_hash"
+                          aria-label="Copy payload_hash"
                         >
                           <Copy className="h-3 w-3" />
                         </button>
-                        {copiedId === `p-${row.id}` && (
-                          <span className="text-[10px] text-emerald-400">ok</span>
+                        {copyState?.key === `p-${row.id}` && (
+                          <span
+                            className={`text-[10px] ${
+                              copyState.ok ? "text-emerald-400" : "text-rose-400"
+                            }`}
+                          >
+                            {copyState.ok ? "ok" : "fail"}
+                          </span>
                         )}
                       </span>
                     </td>
@@ -275,14 +290,21 @@ export function AuditPanel({
                         {shortHash(row.prev_hash, 12, 6)}
                         <button
                           type="button"
-                          onClick={() => handleCopy(`v-${row.id}`, row.prev_hash)}
+                          onClick={() => void handleCopy(`v-${row.id}`, row.prev_hash)}
                           className="text-slate-500 hover:text-cyan-300"
                           title="Copy prev_hash"
+                          aria-label="Copy prev_hash"
                         >
                           <Copy className="h-3 w-3" />
                         </button>
-                        {copiedId === `v-${row.id}` && (
-                          <span className="text-[10px] text-emerald-400">ok</span>
+                        {copyState?.key === `v-${row.id}` && (
+                          <span
+                            className={`text-[10px] ${
+                              copyState.ok ? "text-emerald-400" : "text-rose-400"
+                            }`}
+                          >
+                            {copyState.ok ? "ok" : "fail"}
+                          </span>
                         )}
                       </span>
                     </td>
