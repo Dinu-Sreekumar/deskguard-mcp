@@ -278,6 +278,36 @@ def build_fastmcp_instance(runtime: DeskGuardRuntime) -> Any | None:
     return mcp
 
 
+class _SecurityHeadersMiddleware:
+    """Pure-ASGI middleware attaching baseline security headers without buffering SSE."""
+
+    _HEADERS = (
+        (b"x-content-type-options", b"nosniff"),
+        (b"referrer-policy", b"no-referrer"),
+        (b"x-frame-options", b"DENY"),
+    )
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message: dict[str, Any]) -> None:
+            if message.get("type") == "http.response.start":
+                raw_headers = list(message.get("headers", []))
+                existing = {k.lower() for k, _ in raw_headers}
+                for key, val in self._HEADERS:
+                    if key not in existing:
+                        raw_headers.append((key, val))
+                message = {**message, "headers": raw_headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
 def create_app(settings: DeskGuardSettings | None = None, *, bearer_token: str | None = None) -> FastAPI:
     cfg = settings or load_settings()
     token = bearer_token or cfg.resolve_bearer_token(auto_create_for_loopback=True)
@@ -292,6 +322,7 @@ def create_app(settings: DeskGuardSettings | None = None, *, bearer_token: str |
             broadcaster.close()
 
     app = FastAPI(title="DeskGuard-MCP", version=VERSION, lifespan=lifespan)
+    app.add_middleware(_SecurityHeadersMiddleware)
     app.state.runtime = runtime
     app.state.settings = cfg
     app.state.bearer_token = token

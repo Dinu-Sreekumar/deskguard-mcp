@@ -308,3 +308,19 @@ def test_eval_summary_keys_and_missing_dir(env, tmp_path: Path, monkeypatch: pyt
     assert ebody["holdout_v1"]["gemini-3.5-flash-lite"] is None
     assert ebody["holdout_v1"]["qwen2.5:7b"] is None
     assert ebody["latest"] is None
+
+
+def test_security_headers_present_on_api_health_and_sse(env) -> None:
+    _, client, _, headers, _ = env
+
+    for path, req_headers in [
+        ("/health", {}),
+        ("/api/audit", headers),
+        ("/api/stream?once=1", headers),
+    ]:
+        resp = client.get(path, headers=req_headers)
+        assert resp.status_code == 200
+        assert resp.headers.get("x-content-type-options") == "nosniff"
+        assert resp.headers.get("referrer-policy") == "no-referrer"
+        assert resp.headers.get("x-frame-options") == "DENY"
+
