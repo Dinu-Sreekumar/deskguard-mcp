@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import hmac
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import uvicorn
@@ -12,6 +14,11 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from deskguard_server.actions import ActionGate
+from deskguard_server.dashboard_api import (
+    EventBroadcaster,
+    build_tool_call_event,
+    create_dashboard_router,
+)
 from deskguard_server.devdesk_bridge import fetch_netwatch_snapshot
 from deskguard_server.rag_tool import (
     HybridSearchIndex,
@@ -125,7 +132,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 class DeskGuardRuntime:
     """Holds initialized server subsystems."""
 
-    def __init__(self, settings: DeskGuardSettings) -> None:
+    def __init__(
+        self,
+        settings: DeskGuardSettings,
+        *,
+        event_broadcaster: EventBroadcaster | None = None,
+    ) -> None:
         self.settings = settings
         init_telemetry_db(settings.telemetry_db_path)
         self.audit_store = AuditStore(settings.state_db_path, settings.audit_jsonl_path)
@@ -133,8 +145,23 @@ class DeskGuardRuntime:
         self.rag_index = HybridSearchIndex(docs, embedder=build_embedder(settings))
         self.sandbox = SandboxRunner(settings)
         self.actions = ActionGate(settings, self.audit_store)
+        self.event_broadcaster = event_broadcaster or EventBroadcaster()
+
+    def _emit_tool_event(self, name: str, args: dict[str, Any], actor: str, payload: Any) -> None:
+        try:
+            self.event_broadcaster.publish(
+                build_tool_call_event(
+                    tool_name=name,
+                    args=args,
+                    actor=actor,
+                    payload=payload,
+                )
+            )
+        except Exception:
+            pass
 
     def dispatch_tool(self, name: str, args: dict[str, Any], actor: str = "agent:mcp") -> dict[str, Any]:
+        payload: dict[str, Any]
         if name == "sql_query":
             res = execute_sql_query(
                 settings=self.settings,
@@ -144,9 +171,8 @@ class DeskGuardRuntime:
                 limit=args.get("limit"),
                 actor=actor,
             )
-            return res.model_dump()
-
-        if name == "hybrid_search":
+            payload = res.model_dump()
+        elif name == "hybrid_search":
             res = execute_hybrid_search(
                 index=self.rag_index,
                 audit_store=self.audit_store,
@@ -155,9 +181,8 @@ class DeskGuardRuntime:
                 top_k=int(args.get("top_k", 5)),
                 actor=actor,
             )
-            return res.model_dump()
-
-        if name == "py_analyze":
+            payload = res.model_dump()
+        elif name == "py_analyze":
             res = self.sandbox.run(
                 audit_store=self.audit_store,
                 incident_id=str(args.get("incident_id", "")),
@@ -165,9 +190,8 @@ class DeskGuardRuntime:
                 rows_ref=args.get("rows_ref"),
                 actor=actor,
             )
-            return res.model_dump()
-
-        if name == "netwatch_snapshot":
+            payload = res.model_dump()
+        elif name == "netwatch_snapshot":
             port_val = args.get("port")
             res = fetch_netwatch_snapshot(
                 settings=self.settings,
@@ -176,9 +200,8 @@ class DeskGuardRuntime:
                 port=int(port_val) if port_val is not None else None,
                 actor=actor,
             )
-            return res.model_dump()
-
-        if name == "propose_action":
+            payload = res.model_dump()
+        elif name == "propose_action":
             res = self.actions.propose_action(
                 incident_id=str(args.get("incident_id", "")),
                 action=str(args.get("action", "")),
@@ -186,9 +209,8 @@ class DeskGuardRuntime:
                 reason=str(args.get("reason", "")),
                 actor=actor,
             )
-            return res.model_dump()
-
-        if name == "confirm_action":
+            payload = res.model_dump()
+        elif name == "confirm_action":
             res = self.actions.confirm_action(
                 incident_id=str(args.get("incident_id", "")),
                 nonce=str(args.get("nonce", "")),
@@ -196,9 +218,12 @@ class DeskGuardRuntime:
                 approved=bool(args.get("approved", False)),
                 actor="human:analyst" if actor == "agent:mcp" else actor,
             )
-            return res.model_dump()
+            payload = res.model_dump()
+        else:
+            payload = ErrorEnvelope.make("UNKNOWN_TOOL", f"Unknown tool '{name}'").model_dump()
 
-        return ErrorEnvelope.make("UNKNOWN_TOOL", f"Unknown tool '{name}'").model_dump()
+        self._emit_tool_event(name, args, actor, payload)
+        return payload
 
 
 def _verify_bearer(auth_header: str | None, expected_token: str) -> bool:
@@ -255,12 +280,29 @@ def build_fastmcp_instance(runtime: DeskGuardRuntime) -> Any | None:
 def create_app(settings: DeskGuardSettings | None = None, *, bearer_token: str | None = None) -> FastAPI:
     cfg = settings or load_settings()
     token = bearer_token or cfg.resolve_bearer_token(auto_create_for_loopback=True)
-    runtime = DeskGuardRuntime(cfg)
+    broadcaster = EventBroadcaster()
+    runtime = DeskGuardRuntime(cfg, event_broadcaster=broadcaster)
 
-    app = FastAPI(title="DeskGuard-MCP", version=VERSION)
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            broadcaster.close()
+
+    app = FastAPI(title="DeskGuard-MCP", version=VERSION, lifespan=lifespan)
     app.state.runtime = runtime
     app.state.settings = cfg
     app.state.bearer_token = token
+    app.state.event_broadcaster = broadcaster
+    app.include_router(
+        create_dashboard_router(
+            runtime=runtime,
+            broadcaster=broadcaster,
+            bearer_token=token,
+            verify_bearer=_verify_bearer,
+        )
+    )
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
