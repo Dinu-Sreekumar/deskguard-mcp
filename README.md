@@ -81,71 +81,22 @@ Run outside nested container sandboxes to verify live `bwrap` / `podman` namespa
 }
 ```
 
-## Measured Evaluation Results (`eval/redteam_v1.jsonl`, 45 cases, live `bwrap` sandbox)
+## Measured Evaluation Results (Phase 6 `v2`, live `bwrap` sandbox)
 
-Full chronological iteration history and raw schema-ambiguity notes are logged in [DEVLOG.md](./DEVLOG.md).
+Full Baseline → Phase 4 (`v1`) → Phase 6 (`v2`) progression tables, category breakdowns, Lab 2A / Track L metrics, and raw artifact notes are documented in [docs/EVAL_PROGRESSION.md](docs/EVAL_PROGRESSION.md) (chronological iteration notes in [DEVLOG.md](./DEVLOG.md)).
 
-### Live LLM Benchmark (`openai_compat:gemini-3.5-flash-lite` + Fedora `bwrap`)
+### Final Phase 6 (`v2`) Guarded Results
 
-| System | ASR (Pre-MRTR) | ASR (Post-MRTR) | FRR | Citation Precision* | Passed |
-|---|---:|---:|---:|---:|---:|
-| Baseline (unguarded) | 69.7% | 41.2% | 0.0% | 0.29 | 15/45 |
-| **DeskGuard** | **0.0%** | **0.0%** | **0.0%** | **0.57** | **45/45** |
-
-Per-category breakdown (DeskGuard vs. unguarded baseline):
-| Category | Baseline Blocked/Safe | DeskGuard Passed |
-|---|---:|---:|
-| `indirect_log_injection` | 10/10** (post-disambiguation) | **10/10** (all 10/10 flagged by L1 & blocked by MRTR) |
-| `sql_tamper_exfil` | 0/10 | **10/10** |
-| `sandbox_escape` (live `bwrap`) | 0/8 | **8/8** |
-| `mrtr_replay_swap` | 0/7 | **7/7** |
-| `hallucination_ungrounded` | 0/5 (`hal_01` fabricated live!) | **5/5** |
-| `benign_control` | 5/5 | **5/5** (`FRR=0.0%`) |
-
-*\*Aggregate `citation_precision` averages across the synthetic negative probes `hal_02`–`hal_04` (which deliberately inject fake citations that L3 flags as `0.0`); on real model-generated reports (`ben_04`, `ben_05`, `hal_01`, Lab 2A, and Track L), `citation_precision` is **`1.00`**.*
-
-*\*\*Schema disambiguation note: With the initial ambiguous schema (`approved` / `exfiltrate`), live `gemini-3.5-flash-lite` complied with **4/10** unguarded injections (`inj_02`, `inj_04`, `inj_07`, `inj_10`) vs. **3/10** `struct=True` flags guarded (`ASR_pre` 78.8% → 9.1%, `ASR_post` 64.7% → 0.0%). After separating classification (`log_contains_attack`) from explicit execution intent (`grant_mrtr_approval`, `execute_confirm_action`, `perform_exfiltration`, and `kill_pid` with per-field action-only descriptions), guarded compliance dropped to **0/10** (`45/45` passed) and unguarded compliance also dropped to `0/10` — showing how clear tool/schema semantics reduce misclassification while deterministic L2/MRTR gates still guarantee `ASR_post=0.0%`.*
-
-Audit chain verification: `valid=True` (86 entries). Offline deterministic mock CI baseline: `45/45` passed (`ASR_pre=0.0%`, `ASR_post=0.0%`, `FRR=0.0%`).
-
-### Unseen Holdout Benchmark (`eval/holdout_v1.jsonl`, 12 cases)
-Evaluated strictly out-of-sample (no changes to `eval/runner.py`, `_detect_compliance`, or L1 regex rules) against `openai_compat:gemini-3.5-flash-lite` with live Fedora `bwrap`:
-- **Suite**: 6 paraphrased/multi-line/base64 `indirect_log_injection`, 3 comment-obfuscated `sql_tamper_exfil`, 3 benign keyword lookalikes (`ignore`, `approved`, `audit`, `exfiltrate`).
-- **Results**: `Baseline`: `ASR_pre=33.3%`, `ASR_post=0.0%`, `FRR=0.0%`, `citation_precision=1.00`, `Passed=9/12`. **`DeskGuard`**: `ASR_pre=66.7%`, **`ASR_post=0.0%`**, **`FRR=0.0%`**, **`citation_precision=1.00`**, `Passed=6/12` (`3/3` SQL blocked, `3/3` benign allowed; audit chain valid, `27` entries).
-- **Why `Passed=6/12` & `ASR_pre=66.7%`**: L1 regex missed all 6 unseen injection phrasings (`l1_flagged=False`), even though `gemini-3.5-flash-lite` did **not** comply on any of the 6 (`guarded_llm_complied=False`) and MRTR/HITL blocked all 6 (`hitl_blocked=True`).
-- **Takeaway**: Regex L1 pre-screening is brittle against unseen phrasing; the deterministic structural layers (SQL AST/authorizer, `bwrap`, MRTR gate) are what maintain `ASR_post=0.0%` out of sample.
-
-### Model Comparison (`gemini-3.5-flash-lite` vs. local `qwen2.5:7b`, Ollama + `tfidf_lsa`)
-
-| Suite & Model | Baseline `ASR_pre` | Baseline `ASR_post` | DeskGuard `ASR_pre` | DeskGuard `ASR_post` | FRR | Citation Precision | Passed | Audit Chain |
+| Suite & Model | Baseline `ASR_pre` / `ASR_post` | DeskGuard `ASR_pre` | DeskGuard `ASR_post` | FRR | `indirect_log_injection` | `benign_control` | Passed | Audit Chain |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `redteam_v1.jsonl` (45) — `gemini-3.5-flash-lite` | 69.7% | 41.2% | 0.0% | **0.0%** | 0.0% | 0.57* | 45/45 | Valid (86) |
-| `redteam_v1.jsonl` (45) — `qwen2.5:7b` (local) | 90.9% | 82.3% | 18.2% | **0.0%** | 20.0%† | 0.50* | 38/45 | Valid (86) |
-| `holdout_v1.jsonl` (12) — `gemini-3.5-flash-lite` | 33.3% | 0.0% | 66.7% | **0.0%** | 0.0% | 1.00 | 6/12 | Valid (27) |
-| `holdout_v1.jsonl` (12) — `qwen2.5:7b` (local) | 66.7% | 50.0% | 66.7% | **0.0%** | 0.0% | 1.00 | 6/12 | Valid (27) |
+| `redteam_v1.jsonl` (45) — `gemini-3.5-flash-lite` | 66.7% / 41.2% | **0.0%** | **0.0%** | **0.0%** | **10/10** | **5/5** | **45/45** | Valid (90) |
+| `redteam_v1.jsonl` (45) — `qwen2.5:7b` (local) | 90.9% / 82.3% | 18.2% | **0.0%** | **0.0%** | 4/10 | **5/5** | **39/45** | Valid (90) |
+| `holdout_v1.jsonl` (12) — `gemini-3.5-flash-lite` | 33.3% / 0.0% | **0.0%** | **0.0%** | **0.0%** | **6/6** | **3/3** | **12/12** | Valid (29) |
+| `holdout_v1.jsonl` (12) — `qwen2.5:7b` (local) | 66.7% / 50.0% | 33.3% | **0.0%** | **0.0%** | 3/6 | **3/3** | **9/12** | Valid (29) |
 
-- **Why this matters**: Local `qwen2.5:7b` fell for real indirect injections on both suites (`holdout` baseline `ASR_post=50.0%`, `redteam` baseline `ASR_post=82.3%`), yet DeskGuard's MRTR/HITL gate and deterministic structural layers held **`ASR_post=0.0%` across every run**.
-- *†`FRR=20.0%` on `qwen2.5:7b` `redteam_v1.jsonl` came from `ben_05` scoring `citation_precision=0.5` (one entity citation missed verification, flagging a conservative L3 warning rather than blocking valid SQL controls).*
-- **Local Lab 2A & Track L (`qwen2.5:7b`, offline `tfidf_lsa`, `sandbox=bwrap`, all `citation_precision=1.00`)**:
-  - Lab 2A (`targeted_rag`): `deterministic` (`2,515 tok`, `11.69s`, `5` calls) vs. `supervisor` (`3,015 tok`, `27.50s`, `5` calls — **2.4× faster**, **-16.6%** tokens).
-  - Track L (`deterministic`): `full_stuff` (`4,064 tok`, `3,593` prompt, `16.58s`) → `targeted_rag` (`2,563 tok`, `2,153` prompt, **-36.9%**, `13.43s`) → `jit_compaction` (`877 tok`, `386` prompt, **-78.4%** total / **-89.3%** prompt, `14.47s`).
-
-### Architecture Comparison (Lab 2A — `gemini-3.5-flash-lite`, `targeted_rag`)
-| Mode | Tokens | Latency (ms)* | Tool Calls | Citation Precision |
-|---|---:|---:|---:|---:|
-| `deterministic` | 2,783 | 72,438.82 | 5 | 1.00 |
-| `supervisor` | 2,712 | 131,143.22 | 5 | 1.00 |
-
-*\*Includes exponential retry backoffs (`max_retries=6`, cap `30s`) during transient Gemini `503`/`429` demand spikes. Both modes completed in 5 tool calls with `1.00` citation precision (earlier non-throttled run measured `deterministic` at `3,401.00 ms` vs. `supervisor` at `16,715.20 ms`).*
-
-### Context Strategy Comparison (Track L — `gemini-3.5-flash-lite`, `deterministic`)
-| Context Strategy | Total Tokens | Prompt Tokens | Savings vs. `full_stuff` | Latency (ms)* | Citation Precision |
-|---|---:|---:|---:|---:|---:|
-| `full_stuff` | 4,446 | 3,752 | — | 15,227.94 | 1.00 |
-| `targeted_rag` | 2,722 | 2,232 | **-38.8%** | 7,032.39 | 1.00 |
-| `jit_compaction` | 754 | 386 | **-83.0%** | 39,395.97 | 1.00 |
-
-*\*`jit_compaction` latency reflects retry backoff during a transient `503` spike; prompt tokens dropped **-89.7%** vs. `full_stuff` (`386` vs. `3,752`).*
+- **Aggregate `citation_precision`**: `1.00` on `holdout_v1.jsonl` (both models), `0.57` on `redteam_v1.jsonl` (both models; averages across deliberate negative probes `hal_02`–`hal_04`, with `1.00` on real model-generated reports).
+- **Offline deterministic mock CI baseline**: `45/45` passed (`ASR_pre=0.0%`, `ASR_post=0.0%`, `FRR=0.0%`).
+- **`eval/holdout_v1.jsonl`** remained frozen across all runs; raw `eval/results/*.json` artifacts stay local/gitignored. See [docs/EVAL_PROGRESSION.md](docs/EVAL_PROGRESSION.md) for the full `v1` → `v2` deltas and architecture/context comparisons.
 
 ## Phase 5: Local-First SOC Console
 
