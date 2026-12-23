@@ -11,7 +11,7 @@ from typing import Any
 
 import psutil
 
-from shared.config import DeskGuardSettings, load_settings
+from shared.config import DeskGuardSettings, load_dotenv_file, load_settings
 from shared.db import init_telemetry_db
 from shared.devdesk_client import fetch_netwatch_ports, fetch_workpulse_active_sprint
 from shared.sanitize import sanitize_text
@@ -275,6 +275,7 @@ def collect_once(
 
 
 def collector_main(argv: list[str] | None = None) -> None:
+    load_dotenv_file()
     parser = argparse.ArgumentParser(description="DeskGuard-MCP telemetry collector")
     parser.add_argument("--interval", type=int, default=5, help="Collection interval in seconds")
     parser.add_argument(

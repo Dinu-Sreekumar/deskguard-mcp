@@ -286,9 +286,17 @@ def load_settings(**overrides) -> DeskGuardSettings:
         "netwatch_timeout_ms": timeout_ms,
         "devdesk_workpulse_db": Path(workpulse_raw).expanduser() if workpulse_raw else None,
         "llm_provider": os.environ.get("DESKGUARD_LLM_PROVIDER", "mock"),
-        "llm_base_url": os.environ.get("DESKGUARD_LLM_BASE_URL", "http://127.0.0.1:11434/v1"),
+        "llm_base_url": (
+            os.environ.get("DESKGUARD_LLM_BASE_URL", "").strip()
+            or os.environ.get("OPENAI_BASE_URL", "").strip()
+            or "http://127.0.0.1:11434/v1"
+        ),
         "llm_model": os.environ.get("DESKGUARD_LLM_MODEL", "llama3.2"),
-        "llm_api_key": os.environ.get("DESKGUARD_LLM_API_KEY", ""),
+        "llm_api_key": (
+            os.environ.get("DESKGUARD_LLM_API_KEY", "").strip()
+            or os.environ.get("OPENAI_API_KEY", "").strip()
+            or os.environ.get("GEMINI_API_KEY", "").strip()
+        ),
         "embedding_backend": os.environ.get("DESKGUARD_EMBEDDING_BACKEND", "tfidf_lsa"),
         "embedding_base_url": os.environ.get("DESKGUARD_EMBEDDING_BASE_URL", "http://127.0.0.1:11434/v1"),
         "embedding_model": os.environ.get("DESKGUARD_EMBEDDING_MODEL", "nomic-embed-text"),
