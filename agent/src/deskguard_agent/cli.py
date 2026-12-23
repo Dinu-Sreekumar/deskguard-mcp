@@ -325,8 +325,11 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
 
 def _cmd_audit_verify(_args: argparse.Namespace) -> int:
     settings = load_settings()
-    store = AuditStore(settings.state_db_path, settings.audit_jsonl_path)
-    res = store.verify_chain()
+    if not settings.state_db_path.is_file():
+        print(f"FAIL: state database missing at {settings.state_db_path}.")
+        return 1
+    store = AuditStore(settings.state_db_path, settings.audit_jsonl_path, auto_init=False)
+    res = store.verify_chain(read_only=True)
     if res.valid:
         print(f"OK: audit_log hash chain valid ({res.entries_checked} entries verified).")
         return 0

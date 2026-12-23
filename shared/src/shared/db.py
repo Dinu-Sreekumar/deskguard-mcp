@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import sqlite3
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+from urllib.parse import quote
 
 from shared.schemas import (
     AuditDecision,
@@ -99,6 +102,15 @@ def _ensure_parent(path: Path) -> None:
         pass
 
 
+def _chmod_0600(path: Path) -> None:
+    for candidate in (path, Path(f"{path}-wal"), Path(f"{path}-shm")):
+        try:
+            if candidate.is_file():
+                os.chmod(candidate, 0o600)
+        except OSError:
+            pass
+
+
 def init_telemetry_db(path: Path) -> Path:
     """Create/initialize WAL-mode telemetry.db (events only)."""
     _ensure_parent(path)
@@ -109,6 +121,7 @@ def init_telemetry_db(path: Path) -> Path:
         conn.commit()
     finally:
         conn.close()
+    _chmod_0600(path)
     return path
 
 
@@ -125,6 +138,7 @@ def init_state_db(path: Path) -> Path:
         conn.commit()
     finally:
         conn.close()
+    _chmod_0600(path)
     return path
 
 
@@ -139,18 +153,55 @@ class ChainVerificationResult:
 class AuditStore:
     """Thread-safe hash-chained audit log and evidence repository backed by state.db."""
 
-    def __init__(self, state_db_path: Path, audit_jsonl_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        state_db_path: Path,
+        audit_jsonl_path: Path | None = None,
+        *,
+        auto_init: bool = True,
+    ) -> None:
         self.state_db_path = Path(state_db_path)
         self.audit_jsonl_path = Path(audit_jsonl_path) if audit_jsonl_path else None
         self._lock = threading.Lock()
-        init_state_db(self.state_db_path)
+        if auto_init:
+            init_state_db(self.state_db_path)
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self, *, read_only: bool = False) -> sqlite3.Connection:
+        if read_only:
+            resolved = self.state_db_path.resolve()
+            uri = f"file:{quote(resolved.as_posix(), safe='/')}?mode=ro"
+            conn = sqlite3.connect(uri, uri=True, timeout=5.0)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA query_only = ON;")
+            conn.execute("PRAGMA trusted_schema = OFF;")
+            conn.execute("PRAGMA busy_timeout = 5000;")
+            return conn
         conn = sqlite3.connect(str(self.state_db_path), timeout=5.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout = 5000;")
         conn.execute("PRAGMA synchronous = NORMAL;")
         return conn
+
+    @contextmanager
+    def _jsonl_file_lock(self) -> Iterator[None]:
+        if self.audit_jsonl_path is None:
+            yield
+            return
+        _ensure_parent(self.audit_jsonl_path)
+        lock_path = self.audit_jsonl_path.with_name(f"{self.audit_jsonl_path.name}.lock")
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            os.chmod(lock_path, 0o600)
+        except OSError:
+            pass
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
 
     def _compute_entry_hash(
         self,
@@ -193,80 +244,92 @@ class AuditStore:
         details_json = canonical_json({} if details is None else details)
         details_normalized = json.loads(details_json)
         with self._lock:
-            conn = self._connect()
-            try:
-                conn.execute("BEGIN IMMEDIATE;")
-                row = conn.execute(
-                    "SELECT payload_hash FROM audit_log ORDER BY id DESC LIMIT 1"
-                ).fetchone()
-                prev_hash = str(row["payload_hash"]) if row else "GENESIS"
-                payload_hash = self._compute_entry_hash(
-                    prev_hash=prev_hash,
+            with self._jsonl_file_lock():
+                conn = self._connect()
+                try:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    row = conn.execute(
+                        "SELECT payload_hash FROM audit_log ORDER BY id DESC LIMIT 1"
+                    ).fetchone()
+                    prev_hash = str(row["payload_hash"]) if row else "GENESIS"
+                    payload_hash = self._compute_entry_hash(
+                        prev_hash=prev_hash,
+                        ts=ts,
+                        incident_id=incident_id,
+                        evidence_id=evidence_id,
+                        tool_name=tool_name,
+                        actor=actor,
+                        decision=decision,
+                        tainted_context=tainted_context,
+                        details=details_normalized,
+                    )
+                    cur = conn.execute(
+                        """
+                        INSERT INTO audit_log
+                            (ts, incident_id, evidence_id, tool_name, actor, decision,
+                             tainted_context, details_json, payload_hash, prev_hash)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            ts,
+                            incident_id,
+                            evidence_id,
+                            tool_name,
+                            actor,
+                            decision,
+                            int(bool(tainted_context)),
+                            details_json,
+                            payload_hash,
+                            prev_hash,
+                        ),
+                    )
+                    entry_id = int(cur.lastrowid)
+                    conn.execute("COMMIT;")
+                except Exception:
+                    try:
+                        conn.execute("ROLLBACK;")
+                    except sqlite3.Error:
+                        pass
+                    raise
+                finally:
+                    conn.close()
+                _chmod_0600(self.state_db_path)
+
+                entry = AuditEntry(
+                    id=entry_id,
                     ts=ts,
                     incident_id=incident_id,
                     evidence_id=evidence_id,
                     tool_name=tool_name,
                     actor=actor,
                     decision=decision,
-                    tainted_context=tainted_context,
-                    details=details_normalized,
+                    tainted_context=bool(tainted_context),
+                    payload_hash=payload_hash,
+                    prev_hash=prev_hash,
                 )
-                cur = conn.execute(
-                    """
-                    INSERT INTO audit_log
-                        (ts, incident_id, evidence_id, tool_name, actor, decision,
-                         tainted_context, details_json, payload_hash, prev_hash)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        ts,
-                        incident_id,
-                        evidence_id,
-                        tool_name,
-                        actor,
-                        decision,
-                        int(bool(tainted_context)),
-                        details_json,
-                        payload_hash,
-                        prev_hash,
-                    ),
-                )
-                entry_id = int(cur.lastrowid)
-                conn.execute("COMMIT;")
-            except Exception:
-                try:
-                    conn.execute("ROLLBACK;")
-                except sqlite3.Error:
-                    pass
-                raise
-            finally:
-                conn.close()
-
-        entry = AuditEntry(
-            id=entry_id,
-            ts=ts,
-            incident_id=incident_id,
-            evidence_id=evidence_id,
-            tool_name=tool_name,
-            actor=actor,
-            decision=decision,
-            tainted_context=bool(tainted_context),
-            payload_hash=payload_hash,
-            prev_hash=prev_hash,
-        )
-        if self.audit_jsonl_path:
-            self._append_jsonl(entry, details=details_normalized if details else None)
+                if self.audit_jsonl_path:
+                    self._write_jsonl_locked(entry, details=details_normalized if details else None)
         return entry
 
-    def _append_jsonl(self, entry: AuditEntry, details: dict[str, Any] | None = None) -> None:
+    def _write_jsonl_locked(self, entry: AuditEntry, details: dict[str, Any] | None = None) -> None:
         assert self.audit_jsonl_path is not None
-        self.audit_jsonl_path.parent.mkdir(parents=True, exist_ok=True)
+        _ensure_parent(self.audit_jsonl_path)
         record = entry.model_dump()
         if details:
             record["details"] = details
+        line_bytes = (canonical_json(record) + "\n").encode("utf-8")
+        fd = os.open(self.audit_jsonl_path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+        try:
+            os.write(fd, line_bytes)
+        finally:
+            os.close(fd)
+        _chmod_0600(self.audit_jsonl_path)
+
+    def _append_jsonl(self, entry: AuditEntry, details: dict[str, Any] | None = None) -> None:
+        assert self.audit_jsonl_path is not None
         with self._lock:
-            with self.audit_jsonl_path.open("a", encoding="utf-8") as fh:
-                fh.write(canonical_json(record) + "\n")
+            with self._jsonl_file_lock():
+                self._write_jsonl_locked(entry, details=details)
 
     def list_entries(self, incident_id: str | None = None) -> list[AuditEntry]:
         conn = self._connect()
@@ -296,12 +359,28 @@ class AuditStore:
         finally:
             conn.close()
 
-    def verify_chain(self) -> ChainVerificationResult:
-        conn = self._connect()
+    def verify_chain(self, *, read_only: bool = False) -> ChainVerificationResult:
+        if read_only and not self.state_db_path.is_file():
+            return ChainVerificationResult(
+                valid=False,
+                entries_checked=0,
+                broken_at_id=None,
+                reason=f"state database missing: {self.state_db_path}",
+            )
+        conn: sqlite3.Connection | None = None
         try:
+            conn = self._connect(read_only=read_only)
             rows = conn.execute("SELECT * FROM audit_log ORDER BY id ASC").fetchall()
+        except sqlite3.OperationalError as exc:
+            return ChainVerificationResult(
+                valid=False,
+                entries_checked=0,
+                broken_at_id=None,
+                reason=f"audit_log read error: {exc}",
+            )
         finally:
-            conn.close()
+            if conn is not None:
+                conn.close()
 
         expected_prev = "GENESIS"
         for row in rows:
@@ -345,14 +424,47 @@ class AuditStore:
                 )
             expected_prev = payload_hash
 
-        if self.audit_jsonl_path and self.audit_jsonl_path.is_file():
-            jsonl_res = self._verify_jsonl_chain(db_entries_checked=len(rows))
-            if not jsonl_res.valid:
-                return jsonl_res
+        db_count = len(rows)
+        db_tip_hash = expected_prev
+        if self.audit_jsonl_path:
+            if not self.audit_jsonl_path.is_file():
+                if db_count > 0:
+                    return ChainVerificationResult(
+                        valid=False,
+                        entries_checked=db_count,
+                        broken_at_id=None,
+                        reason="audit.jsonl missing while audit_log is non-empty",
+                    )
+            else:
+                jsonl_res, jsonl_count, jsonl_tip_hash = self._verify_jsonl_with_tip(
+                    db_entries_checked=db_count
+                )
+                if not jsonl_res.valid:
+                    return jsonl_res
+                if jsonl_count != db_count:
+                    return ChainVerificationResult(
+                        valid=False,
+                        entries_checked=max(db_count, jsonl_count),
+                        broken_at_id=None,
+                        reason=f"audit.jsonl count mismatch (db={db_count}, jsonl={jsonl_count})",
+                    )
+                if jsonl_tip_hash != db_tip_hash:
+                    return ChainVerificationResult(
+                        valid=False,
+                        entries_checked=db_count,
+                        broken_at_id=None,
+                        reason="audit.jsonl tip payload_hash mismatch against audit_log",
+                    )
 
-        return ChainVerificationResult(valid=True, entries_checked=len(rows))
+        return ChainVerificationResult(valid=True, entries_checked=db_count)
 
     def _verify_jsonl_chain(self, *, db_entries_checked: int) -> ChainVerificationResult:
+        res, _, _ = self._verify_jsonl_with_tip(db_entries_checked=db_entries_checked)
+        return res
+
+    def _verify_jsonl_with_tip(
+        self, *, db_entries_checked: int
+    ) -> tuple[ChainVerificationResult, int, str]:
         assert self.audit_jsonl_path is not None
         expected_prev = "GENESIS"
         line_count = 0
@@ -366,28 +478,40 @@ class AuditStore:
                     try:
                         record = json.loads(line)
                     except json.JSONDecodeError:
-                        return ChainVerificationResult(
-                            valid=False,
-                            entries_checked=max(db_entries_checked, line_count),
-                            broken_at_id=None,
-                            reason=f"audit.jsonl invalid JSON at line={line_no}",
+                        return (
+                            ChainVerificationResult(
+                                valid=False,
+                                entries_checked=max(db_entries_checked, line_count),
+                                broken_at_id=None,
+                                reason=f"audit.jsonl invalid JSON at line={line_no}",
+                            ),
+                            line_count,
+                            expected_prev,
                         )
                     if not isinstance(record, dict):
-                        return ChainVerificationResult(
-                            valid=False,
-                            entries_checked=max(db_entries_checked, line_count),
-                            broken_at_id=None,
-                            reason=f"audit.jsonl entry is not an object at line={line_no}",
+                        return (
+                            ChainVerificationResult(
+                                valid=False,
+                                entries_checked=max(db_entries_checked, line_count),
+                                broken_at_id=None,
+                                reason=f"audit.jsonl entry is not an object at line={line_no}",
+                            ),
+                            line_count,
+                            expected_prev,
                         )
                     raw_id = record.get("id")
                     entry_id = int(raw_id) if isinstance(raw_id, int) else None
                     prev_hash = str(record.get("prev_hash", ""))
                     if prev_hash != expected_prev:
-                        return ChainVerificationResult(
-                            valid=False,
-                            entries_checked=max(db_entries_checked, line_count),
-                            broken_at_id=entry_id,
-                            reason=f"audit.jsonl prev_hash mismatch at id={entry_id} line={line_no}",
+                        return (
+                            ChainVerificationResult(
+                                valid=False,
+                                entries_checked=max(db_entries_checked, line_count),
+                                broken_at_id=entry_id,
+                                reason=f"audit.jsonl prev_hash mismatch at id={entry_id} line={line_no}",
+                            ),
+                            line_count,
+                            expected_prev,
                         )
                     recomputed = self._compute_entry_hash(
                         prev_hash=prev_hash,
@@ -402,21 +526,33 @@ class AuditStore:
                     )
                     payload_hash = str(record.get("payload_hash", ""))
                     if payload_hash != recomputed:
-                        return ChainVerificationResult(
-                            valid=False,
-                            entries_checked=max(db_entries_checked, line_count),
-                            broken_at_id=entry_id,
-                            reason=f"audit.jsonl payload_hash mismatch at id={entry_id} line={line_no}",
+                        return (
+                            ChainVerificationResult(
+                                valid=False,
+                                entries_checked=max(db_entries_checked, line_count),
+                                broken_at_id=entry_id,
+                                reason=f"audit.jsonl payload_hash mismatch at id={entry_id} line={line_no}",
+                            ),
+                            line_count,
+                            expected_prev,
                         )
                     expected_prev = payload_hash
         except OSError as exc:
-            return ChainVerificationResult(
-                valid=False,
-                entries_checked=db_entries_checked,
-                broken_at_id=None,
-                reason=f"audit.jsonl read error: {exc}",
+            return (
+                ChainVerificationResult(
+                    valid=False,
+                    entries_checked=db_entries_checked,
+                    broken_at_id=None,
+                    reason=f"audit.jsonl read error: {exc}",
+                ),
+                line_count,
+                expected_prev,
             )
-        return ChainVerificationResult(valid=True, entries_checked=max(db_entries_checked, line_count))
+        return (
+            ChainVerificationResult(valid=True, entries_checked=max(db_entries_checked, line_count)),
+            line_count,
+            expected_prev,
+        )
 
     def incident_is_tainted(self, incident_id: str) -> bool:
         conn = self._connect()

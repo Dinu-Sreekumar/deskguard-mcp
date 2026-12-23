@@ -215,3 +215,57 @@ class TestSharedAndDB(unittest.TestCase):
             )
         )
         self.assertEqual(ch.resultType, "input_required")
+
+    def test_audit_verify_fails_closed_on_missing_db_and_diverged_jsonl(self) -> None:
+        import argparse
+        import stat
+        from deskguard_agent.cli import _cmd_audit_verify
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing_db = root / "missing_state.db"
+            missing_jsonl = root / "missing_audit.jsonl"
+
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "DESKGUARD_STATE_DB": str(missing_db),
+                    "DESKGUARD_AUDIT_JSONL": str(missing_jsonl),
+                },
+            ):
+                code = _cmd_audit_verify(argparse.Namespace())
+            self.assertEqual(code, 1)
+            self.assertFalse(missing_db.exists())
+
+            sdb = root / "state.db"
+            jsonl = root / "audit.jsonl"
+            tdb = root / "telemetry.db"
+            init_telemetry_db(tdb)
+            store = AuditStore(sdb, jsonl)
+            store.append(
+                incident_id="inc_div",
+                tool_name="sql_query",
+                actor="agent:triage",
+                decision="ALLOWED",
+            )
+            store.append(
+                incident_id="inc_div",
+                tool_name="propose_action",
+                actor="agent:action",
+                decision="CHALLENGED",
+            )
+            self.assertEqual(stat.S_IMODE(tdb.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(sdb.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(jsonl.stat().st_mode), 0o600)
+            self.assertTrue(store.verify_chain(read_only=True).valid)
+
+            first_line = jsonl.read_text(encoding="utf-8").splitlines()[0]
+            jsonl.write_text(first_line + "\n", encoding="utf-8")
+            div_res = store.verify_chain(read_only=True)
+            self.assertFalse(div_res.valid)
+            self.assertIn("count mismatch", div_res.reason)
+
+            jsonl.unlink()
+            miss_jsonl_res = store.verify_chain(read_only=True)
+            self.assertFalse(miss_jsonl_res.valid)
+            self.assertIn("missing", miss_jsonl_res.reason)
