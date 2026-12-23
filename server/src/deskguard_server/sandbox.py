@@ -222,7 +222,14 @@ def build_bwrap_command(bootstrap: str = SANDBOX_BOOTSTRAP) -> list[str]:
     return cmd
 
 
-def build_podman_command(image: str, bootstrap: str = SANDBOX_BOOTSTRAP) -> list[str]:
+def build_podman_command(
+    image: str,
+    bootstrap: str = SANDBOX_BOOTSTRAP,
+    *,
+    memory_mb: int = 256,
+    cpus: int = 1,
+    pids_limit: int = 32,
+) -> list[str]:
     """Construct hardened rootless Podman invocation (--network=none, read-only, dropped caps)."""
     return [
         shutil.which("podman") or "/usr/bin/podman",
@@ -232,9 +239,9 @@ def build_podman_command(image: str, bootstrap: str = SANDBOX_BOOTSTRAP) -> list
         "--network=none",
         "--read-only",
         "--tmpfs", "/tmp:rw,noexec,nosuid,size=16m",
-        "--pids-limit=32",
-        "--memory=256m",
-        "--cpus=1",
+        f"--pids-limit={pids_limit}",
+        f"--memory={memory_mb}m",
+        f"--cpus={cpus}",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
         image,
@@ -326,7 +333,12 @@ class SandboxRunner:
         if self.backend == "bwrap":
             return build_bwrap_command()
         if self.backend == "podman":
-            return build_podman_command(self.settings.podman_image)
+            return build_podman_command(
+                self.settings.podman_image,
+                memory_mb=self.settings.sandbox_memory_mb,
+                cpus=self.settings.sandbox_cpus,
+                pids_limit=self.settings.sandbox_pids_limit,
+            )
         raise RuntimeError("No isolated sandbox backend available")
 
     def run(

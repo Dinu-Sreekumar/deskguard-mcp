@@ -9,6 +9,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -278,12 +279,22 @@ class HybridSearchIndex:
         return results
 
 
+def _same_origin(url_a: str, url_b: str) -> bool:
+    a = urlsplit(url_a)
+    b = urlsplit(url_b)
+    return bool(a.scheme and a.netloc and a.scheme.lower() == b.scheme.lower() and a.netloc.lower() == b.netloc.lower())
+
+
 def build_embedder(settings: DeskGuardSettings) -> Embedder:
     if settings.embedding_backend == "openai_compat":
+        api_key = settings.embedding_api_key.strip()
+        if not api_key and _same_origin(settings.embedding_base_url, settings.llm_base_url):
+            api_key = settings.llm_api_key
         return OpenAICompatEmbedder(
             base_url=settings.embedding_base_url,
             model=settings.embedding_model,
-            api_key=settings.llm_api_key,
+            api_key=api_key,
+            timeout=settings.embedding_timeout_seconds,
         )
     return TfidfLsaEmbedder()
 

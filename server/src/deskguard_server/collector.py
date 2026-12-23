@@ -219,6 +219,10 @@ def collect_once(
     workpulse_db: Path | None = None,
     settings: DeskGuardSettings | None = None,
 ) -> int:
+    suspicious_ports = (
+        set(settings.collector_suspicious_ports) if settings is not None else SUSPICIOUS_PORTS
+    )
+    cpu_threshold = settings.collector_cpu_alert_threshold if settings is not None else 80.0
     events: list[dict[str, Any]] = []
     # Network sockets snapshot (gracefully handles restricted /proc)
     try:
@@ -227,7 +231,7 @@ def collect_once(
             raddr_port = conn.raddr.port if conn.raddr else None
             laddr_port = conn.laddr.port if conn.laddr else None
             port = raddr_port or laddr_port
-            sev = "HIGH" if (raddr_port in SUSPICIOUS_PORTS or laddr_port in SUSPICIOUS_PORTS) else "INFO"
+            sev = "HIGH" if (raddr_port in suspicious_ports or laddr_port in suspicious_ports) else "INFO"
             events.append(
                 {
                     "source": "netwatch",
@@ -247,7 +251,7 @@ def collect_once(
         for proc in psutil.process_iter(["pid", "name", "cpu_percent"]):
             info = proc.info
             cpu = float(info.get("cpu_percent") or 0.0)
-            if cpu >= 80.0:
+            if cpu >= cpu_threshold:
                 events.append(
                     {
                         "source": "proc",

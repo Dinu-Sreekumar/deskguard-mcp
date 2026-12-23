@@ -188,17 +188,19 @@ class OpenAICompatLLM:
         self,
         settings: DeskGuardSettings,
         *,
-        max_retries: int = 6,
+        max_retries: int | None = None,
         base_retry_delay: float = 2.0,
-        max_retry_delay: float = 30.0,
+        max_retry_delay: float | None = None,
     ) -> None:
         self.base_url = settings.llm_base_url.rstrip("/")
         self.model = settings.llm_model
         self.api_key = settings.llm_api_key
         self.timeout = settings.llm_timeout_seconds
-        self.max_retries = max_retries
+        self.max_retries = settings.llm_max_retries if max_retries is None else max_retries
         self.base_retry_delay = base_retry_delay
-        self.max_retry_delay = max_retry_delay
+        self.max_retry_delay = (
+            settings.llm_max_retry_delay_seconds if max_retry_delay is None else max_retry_delay
+        )
 
     def _retry_delay(self, attempt: int, response: httpx.Response | None = None) -> float:
         if response is not None:

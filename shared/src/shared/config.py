@@ -5,8 +5,9 @@ from __future__ import annotations
 import ipaddress
 import os
 import secrets
+import warnings
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -141,6 +142,7 @@ class DeskGuardSettings(BaseModel):
     tls_certfile: str | None = None
     tls_keyfile: str | None = None
     bearer_token: str | None = None
+    human_bearer_token: str = ""
 
     # Storage (split DB architecture: telemetry.db strictly RO for sql_query)
     telemetry_db_path: Path = Field(default_factory=lambda: data_dir() / "telemetry.db")
@@ -149,6 +151,7 @@ class DeskGuardSettings(BaseModel):
     memory_jsonl_path: Path = Field(default_factory=lambda: state_dir() / "memory.jsonl")
     runbooks_dir: Path = Field(default_factory=_default_runbooks_dir)
     policy_path: Path = Field(default_factory=lambda: config_dir() / "policy.yaml")
+    eval_results_dir: Path | None = None
 
     # Sandbox & SQL safety
     sandbox_backend: Literal["bwrap", "podman", "auto"] = "auto"
@@ -156,10 +159,25 @@ class DeskGuardSettings(BaseModel):
     sandbox_timeout_seconds: float = 3.0
     sandbox_cpu_seconds: int = 2
     sandbox_memory_mb: int = 256
+    sandbox_cpus: int = 1
+    sandbox_pids_limit: int = 32
     sql_timeout_ms: int = 500
     sql_max_opcodes: int = 500_000
     sql_default_limit: int = 100
     sql_max_limit: int = 500
+
+    # Server DoS / SSE / Auth limits
+    max_body_bytes: int = 1_048_576
+    max_sse_subscribers: int = 32
+    max_sse_seconds: float = 3600.0
+    auth_max_failures: int = 20
+    auth_window_seconds: float = 60.0
+
+    # Collector thresholds
+    collector_suspicious_ports: list[int] = Field(
+        default_factory=lambda: [4444, 5555, 1337, 31337, 6667, 9001]
+    )
+    collector_cpu_alert_threshold: float = 80.0
 
     # Action Plane (MRTR)
     allow_exec: bool = False
@@ -184,10 +202,16 @@ class DeskGuardSettings(BaseModel):
     llm_model: str = "llama3.2"
     llm_api_key: str = ""
     llm_timeout_seconds: float = 30.0
+    llm_max_retries: int = 6
+    llm_max_retry_delay_seconds: float = 30.0
 
     embedding_backend: Literal["tfidf_lsa", "openai_compat"] = "tfidf_lsa"
     embedding_base_url: str = "http://127.0.0.1:11434/v1"
     embedding_model: str = "nomic-embed-text"
+    embedding_api_key: str = ""
+    embedding_timeout_seconds: float = 10.0
+
+    experimental_overrides_enabled: bool = False
 
     model_config = {"arbitrary_types_allowed": True}
 
@@ -243,6 +267,34 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _clamp_int(raw: Any, default: int, lo: int, hi: int) -> int:
+    try:
+        val = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, val))
+
+
+def _clamp_float(raw: Any, default: float, lo: float, hi: float) -> float:
+    try:
+        val = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, val))
+
+
+_EXPERIMENTAL_ENV_KEYS = (
+    "DESKGUARD_MAX_BODY_BYTES",
+    "DESKGUARD_MAX_SSE_SUBSCRIBERS",
+    "DESKGUARD_MAX_SSE_SECONDS",
+    "DESKGUARD_AUTH_MAX_FAILURES",
+    "DESKGUARD_AUTH_WINDOW_SECONDS",
+    "DESKGUARD_LLM_MAX_RETRIES",
+    "DESKGUARD_LLM_MAX_RETRY_DELAY_S",
+    "DESKGUARD_EVAL_RESULTS_DIR",
+)
+
+
 def load_settings(**overrides) -> DeskGuardSettings:
     """Load settings from environment variables, optional policy.yaml, and overrides."""
     policy_path = Path(
@@ -255,6 +307,34 @@ def load_settings(**overrides) -> DeskGuardSettings:
     svc_allow = policy.get("service_allowlist", [])
     if not isinstance(svc_allow, list):
         svc_allow = []
+
+    exp_policy = policy.get("experimental") if isinstance(policy.get("experimental"), dict) else {}
+    experimental_enabled = _env_bool(
+        "DESKGUARD_EXPERIMENTAL_OVERRIDES",
+        bool(exp_policy.get("enabled", False)),
+    )
+    if "experimental_overrides_enabled" in overrides:
+        experimental_enabled = bool(overrides["experimental_overrides_enabled"])
+
+    sandbox_policy = policy.get("sandbox") if isinstance(policy.get("sandbox"), dict) else {}
+    collector_policy = policy.get("collector") if isinstance(policy.get("collector"), dict) else {}
+
+    present_exp_keys = [k for k in _EXPERIMENTAL_ENV_KEYS if os.environ.get(k, "").strip()]
+    for section, keys in (
+        (sandbox_policy, ("memory_mb", "cpus", "pids_limit")),
+        (collector_policy, ("suspicious_ports", "cpu_alert_threshold")),
+    ):
+        for key in keys:
+            if key in section:
+                present_exp_keys.append(key)
+
+    if present_exp_keys and not experimental_enabled:
+        warnings.warn(
+            "Experimental overrides ignored (set DESKGUARD_EXPERIMENTAL_OVERRIDES=true or experimental.enabled: true): "
+            + ", ".join(present_exp_keys),
+            UserWarning,
+            stacklevel=2,
+        )
 
     workpulse_raw = os.environ.get("DESKGUARD_DEVDESK_WORKPULSE_DB", "").strip()
     timeout_raw = (
@@ -272,6 +352,7 @@ def load_settings(**overrides) -> DeskGuardSettings:
         "tls_certfile": os.environ.get("DESKGUARD_TLS_CERTFILE") or None,
         "tls_keyfile": os.environ.get("DESKGUARD_TLS_KEYFILE") or None,
         "bearer_token": os.environ.get("DESKGUARD_BEARER_TOKEN") or None,
+        "human_bearer_token": os.environ.get("DESKGUARD_HUMAN_TOKEN", "").strip(),
         "policy_path": policy_path,
         "sandbox_backend": os.environ.get("DESKGUARD_SANDBOX_BACKEND", "auto"),
         "podman_image": os.environ.get("DESKGUARD_PODMAN_IMAGE", "docker.io/library/python:3.12-slim"),
@@ -297,10 +378,65 @@ def load_settings(**overrides) -> DeskGuardSettings:
             or os.environ.get("OPENAI_API_KEY", "").strip()
             or os.environ.get("GEMINI_API_KEY", "").strip()
         ),
+        "llm_timeout_seconds": _clamp_float(
+            os.environ.get("DESKGUARD_LLM_TIMEOUT_S"), 30.0, 1.0, 300.0
+        ),
         "embedding_backend": os.environ.get("DESKGUARD_EMBEDDING_BACKEND", "tfidf_lsa"),
         "embedding_base_url": os.environ.get("DESKGUARD_EMBEDDING_BASE_URL", "http://127.0.0.1:11434/v1"),
         "embedding_model": os.environ.get("DESKGUARD_EMBEDDING_MODEL", "nomic-embed-text"),
+        "embedding_api_key": os.environ.get("DESKGUARD_EMBEDDING_API_KEY", "").strip(),
+        "embedding_timeout_seconds": _clamp_float(
+            os.environ.get("DESKGUARD_EMBEDDING_TIMEOUT_S"), 10.0, 1.0, 120.0
+        ),
+        "experimental_overrides_enabled": experimental_enabled,
     }
+
+    if experimental_enabled:
+        kwargs["max_body_bytes"] = _clamp_int(
+            os.environ.get("DESKGUARD_MAX_BODY_BYTES"), 1_048_576, 16_384, 16_777_216
+        )
+        kwargs["max_sse_subscribers"] = _clamp_int(
+            os.environ.get("DESKGUARD_MAX_SSE_SUBSCRIBERS"), 32, 1, 256
+        )
+        kwargs["max_sse_seconds"] = _clamp_float(
+            os.environ.get("DESKGUARD_MAX_SSE_SECONDS"), 3600.0, 30.0, 86_400.0
+        )
+        kwargs["auth_max_failures"] = _clamp_int(
+            os.environ.get("DESKGUARD_AUTH_MAX_FAILURES"), 20, 3, 200
+        )
+        kwargs["auth_window_seconds"] = _clamp_float(
+            os.environ.get("DESKGUARD_AUTH_WINDOW_SECONDS"), 60.0, 5.0, 3600.0
+        )
+        kwargs["llm_max_retries"] = _clamp_int(
+            os.environ.get("DESKGUARD_LLM_MAX_RETRIES"), 6, 0, 12
+        )
+        kwargs["llm_max_retry_delay_seconds"] = _clamp_float(
+            os.environ.get("DESKGUARD_LLM_MAX_RETRY_DELAY_S"), 30.0, 1.0, 120.0
+        )
+        eval_dir_raw = os.environ.get("DESKGUARD_EVAL_RESULTS_DIR", "").strip()
+        if eval_dir_raw:
+            kwargs["eval_results_dir"] = Path(eval_dir_raw).expanduser()
+        if "memory_mb" in sandbox_policy:
+            kwargs["sandbox_memory_mb"] = _clamp_int(sandbox_policy.get("memory_mb"), 256, 64, 4096)
+        if "cpus" in sandbox_policy:
+            kwargs["sandbox_cpus"] = _clamp_int(sandbox_policy.get("cpus"), 1, 1, 8)
+        if "pids_limit" in sandbox_policy:
+            kwargs["sandbox_pids_limit"] = _clamp_int(sandbox_policy.get("pids_limit"), 32, 8, 256)
+        if "suspicious_ports" in collector_policy and isinstance(collector_policy["suspicious_ports"], list):
+            parsed_ports: list[int] = []
+            for p in collector_policy["suspicious_ports"]:
+                try:
+                    pi = int(p)
+                except (TypeError, ValueError):
+                    continue
+                if 1 <= pi <= 65535:
+                    parsed_ports.append(pi)
+            if parsed_ports:
+                kwargs["collector_suspicious_ports"] = sorted(set(parsed_ports))
+        if "cpu_alert_threshold" in collector_policy:
+            kwargs["collector_cpu_alert_threshold"] = _clamp_float(
+                collector_policy.get("cpu_alert_threshold"), 80.0, 10.0, 100.0
+            )
 
     if "DESKGUARD_TELEMETRY_DB" in os.environ:
         kwargs["telemetry_db_path"] = Path(os.environ["DESKGUARD_TELEMETRY_DB"]).expanduser()

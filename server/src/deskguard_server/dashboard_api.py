@@ -25,7 +25,6 @@ from shared.schemas import ActionExecutionResult, ErrorEnvelope, utc_now_iso
 EVAL_RESULTS_DIR = Path(__file__).resolve().parents[3] / "eval" / "results"
 
 _EXPECTED_SUITES = ("redteam_v1", "holdout_v1")
-_EXPECTED_MODELS = ("gemini-3.5-flash-lite", "qwen2.5:7b")
 
 _KNOWN_EVAL_FILES: tuple[tuple[str, str, str], ...] = (
     ("gemini_redteam_v2.json", "redteam_v1", "gemini-3.5-flash-lite"),
@@ -277,23 +276,20 @@ def _read_json_dict(path: Path) -> dict[str, Any] | None:
 
 def _match_eval_slot(data: dict[str, Any]) -> tuple[str | None, str | None]:
     suite_raw = str(data.get("suite") or "")
-    provider_raw = str(data.get("llm_provider") or "")
+    provider_raw = str(data.get("llm_provider") or "").strip()
     matched_suite = next((s for s in _EXPECTED_SUITES if s in suite_raw), None)
-    matched_model = next((m for m in _EXPECTED_MODELS if m in provider_raw), None)
-    return matched_suite, matched_model
+    if provider_raw.startswith("openai_compat:"):
+        model_name = provider_raw.split(":", 1)[1].strip()
+    else:
+        model_name = provider_raw
+    return matched_suite, (model_name or None)
 
 
 def load_eval_summary(results_dir: Path | None = None) -> dict[str, Any]:
     target_dir = Path(results_dir) if results_dir is not None else EVAL_RESULTS_DIR
     summary: dict[str, Any] = {
-        "redteam_v1": {
-            "gemini-3.5-flash-lite": None,
-            "qwen2.5:7b": None,
-        },
-        "holdout_v1": {
-            "gemini-3.5-flash-lite": None,
-            "qwen2.5:7b": None,
-        },
+        "redteam_v1": {},
+        "holdout_v1": {},
         "latest": None,
     }
     if not target_dir.is_dir():
@@ -302,7 +298,7 @@ def load_eval_summary(results_dir: Path | None = None) -> dict[str, Any]:
     summary["latest"] = _read_json_dict(target_dir / "latest.json")
 
     for filename, suite, model in _KNOWN_EVAL_FILES:
-        if summary[suite][model] is not None:
+        if model in summary[suite]:
             continue
         data = _read_json_dict(target_dir / filename)
         if data is not None:
@@ -315,7 +311,7 @@ def load_eval_summary(results_dir: Path | None = None) -> dict[str, Any]:
         if data is None:
             continue
         suite, model = _match_eval_slot(data)
-        if suite and model and summary[suite][model] is None:
+        if suite and model and model not in summary[suite]:
             summary[suite][model] = data
 
     return summary

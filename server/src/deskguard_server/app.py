@@ -442,22 +442,28 @@ def create_app(
     *,
     bearer_token: str | None = None,
     human_bearer_token: str | None = None,
-    max_body_bytes: int = 1_048_576,
-    max_sse_subscribers: int = 32,
-    max_sse_seconds: float = 3600.0,
+    max_body_bytes: int | None = None,
+    max_sse_subscribers: int | None = None,
+    max_sse_seconds: float | None = None,
 ) -> FastAPI:
     cfg = settings or load_settings()
     token = bearer_token or cfg.resolve_bearer_token(auto_create_for_loopback=True)
     human_token = (
         human_bearer_token
         if human_bearer_token is not None
-        else (os.environ.get("DESKGUARD_HUMAN_TOKEN", "").strip() or None)
+        else (cfg.human_bearer_token.strip() or None)
     )
     has_distinct_human = bool(
         human_token and not hmac.compare_digest(human_token.encode("utf-8"), token.encode("utf-8"))
     )
-    auth_limiter = _AuthRateLimiter()
-    broadcaster = EventBroadcaster(max_subscribers=max_sse_subscribers)
+    effective_body_bytes = cfg.max_body_bytes if max_body_bytes is None else max_body_bytes
+    effective_sse_subs = cfg.max_sse_subscribers if max_sse_subscribers is None else max_sse_subscribers
+    effective_sse_secs = cfg.max_sse_seconds if max_sse_seconds is None else max_sse_seconds
+    auth_limiter = _AuthRateLimiter(
+        max_failures=cfg.auth_max_failures,
+        window_seconds=cfg.auth_window_seconds,
+    )
+    broadcaster = EventBroadcaster(max_subscribers=effective_sse_subs)
     runtime = DeskGuardRuntime(cfg, event_broadcaster=broadcaster)
 
     @asynccontextmanager
@@ -468,7 +474,7 @@ def create_app(
             broadcaster.close()
 
     app = FastAPI(title="DeskGuard-MCP", version=VERSION, lifespan=lifespan)
-    app.add_middleware(_BodySizeLimitMiddleware, max_bytes=max_body_bytes)
+    app.add_middleware(_BodySizeLimitMiddleware, max_bytes=effective_body_bytes)
     app.add_middleware(_SecurityHeadersMiddleware)
     app.state.runtime = runtime
     app.state.settings = cfg
@@ -476,6 +482,8 @@ def create_app(
     app.state.human_bearer_token = human_token if has_distinct_human else None
     app.state.auth_rate_limiter = auth_limiter
     app.state.event_broadcaster = broadcaster
+    if cfg.eval_results_dir is not None:
+        app.state.eval_results_dir = cfg.eval_results_dir
     app.include_router(
         create_dashboard_router(
             runtime=runtime,
@@ -484,7 +492,7 @@ def create_app(
             human_bearer_token=human_token if has_distinct_human else None,
             verify_bearer=_verify_bearer,
             auth_rate_limiter=auth_limiter,
-            max_stream_seconds=max_sse_seconds,
+            max_stream_seconds=effective_sse_secs,
         )
     )
 
