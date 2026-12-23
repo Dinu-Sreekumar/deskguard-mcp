@@ -32,4 +32,5 @@ jobs:
           cache: npm
           cache-dependency-path: dashboard/package-lock.json
       - name: Install, typecheck, and build
-        run: npm --prefix dashboard ci && npx --prefix dashboard tsc --noEmit && npm --prefix dashboard run build
+        working-directory: dashboard
+        run: npm ci && npx tsc --noEmit && npm run build
