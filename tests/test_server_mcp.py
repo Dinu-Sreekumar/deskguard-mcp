@@ -97,3 +97,156 @@ class TestServerMCP(unittest.TestCase):
         structured = r_call.json()["result"]["structuredContent"]
         self.assertEqual(structured["rows"][0]["pid"], 24190)
         self.assertFalse(r_call.json()["result"]["isError"])
+
+    def test_confirm_action_blocks_agent_token_and_ignores_spoofed_actor(self) -> None:
+        human_token = "dgmc_human_only_token_987654"
+        app = create_app(
+            self.settings,
+            bearer_token=self.token,
+            human_bearer_token=human_token,
+        )
+
+        async def _req(method: str, path: str, **kwargs) -> httpx.Response:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8800") as ac:
+                return await ac.request(method, path, **kwargs)
+
+        def req(method: str, path: str, **kwargs) -> httpx.Response:
+            return anyio.run(lambda: _req(method, path, **kwargs))
+
+        r_prop = req(
+            "POST",
+            "/mcp",
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "X-DeskGuard-Actor": "human:dashboard",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "propose_action",
+                    "arguments": {
+                        "incident_id": "inc_spoof",
+                        "action": "kill_pid",
+                        "target": "24190",
+                        "reason": "test",
+                    },
+                },
+            },
+        )
+        self.assertEqual(r_prop.status_code, 200)
+        challenge = r_prop.json()["result"]["structuredContent"]["challenge"]
+        entries = app.state.runtime.audit_store.list_entries("inc_spoof")
+        self.assertEqual(entries[-1].actor, "agent:mcp")
+
+        r_self = req(
+            "POST",
+            "/mcp",
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "X-DeskGuard-Actor": "human:dashboard",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "confirm_action",
+                    "arguments": {
+                        "incident_id": "inc_spoof",
+                        "nonce": challenge["nonce"],
+                        "args_hash": challenge["args_hash"],
+                        "approved": True,
+                    },
+                },
+            },
+        )
+        self.assertEqual(r_self.status_code, 403)
+        self.assertEqual(r_self.json()["error"]["code"], "FORBIDDEN")
+
+        r_dash_agent = req(
+            "POST",
+            f"/api/pending-actions/{challenge['nonce']}/confirm",
+            headers={"Authorization": f"Bearer {self.token}"},
+            json={"incident_id": "inc_spoof", "args_hash": challenge["args_hash"]},
+        )
+        self.assertEqual(r_dash_agent.status_code, 401)
+
+        r_human = req(
+            "POST",
+            "/mcp",
+            headers={
+                "Authorization": f"Bearer {human_token}",
+                "X-DeskGuard-Actor": "human:forged",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "confirm_action",
+                    "arguments": {
+                        "incident_id": "inc_spoof",
+                        "nonce": challenge["nonce"],
+                        "args_hash": challenge["args_hash"],
+                        "approved": False,
+                    },
+                },
+            },
+        )
+        self.assertEqual(r_human.status_code, 200)
+        self.assertEqual(r_human.json()["result"]["structuredContent"]["status"], "DENIED")
+        entries_after = app.state.runtime.audit_store.list_entries("inc_spoof")
+        self.assertEqual(entries_after[-1].actor, "human:operator")
+
+    def test_oversized_mcp_body_returns_413(self) -> None:
+        small_app = create_app(self.settings, bearer_token=self.token, max_body_bytes=256)
+
+        async def _send() -> httpx.Response:
+            transport = httpx.ASGITransport(app=small_app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8800") as ac:
+                payload = json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/list",
+                        "pad": "x" * 512,
+                    }
+                )
+                return await ac.post(
+                    "/mcp",
+                    headers={
+                        "Authorization": f"Bearer {self.token}",
+                        "Content-Type": "application/json",
+                    },
+                    content=payload,
+                )
+
+        resp = anyio.run(_send)
+        self.assertEqual(resp.status_code, 413)
+        self.assertEqual(resp.json()["error"]["code"], "PAYLOAD_TOO_LARGE")
+        self.assertEqual(resp.headers.get("x-content-type-options"), "nosniff")
+
+    def test_auth_rate_limiter_and_non_ascii_bearer_header(self) -> None:
+        r_bad = self._req(
+            "POST",
+            "/mcp",
+            headers=[(b"authorization", b"Bearer \xe9")],
+            json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+        )
+        self.assertEqual(r_bad.status_code, 401)
+
+        saw_429 = False
+        for _ in range(25):
+            r = self._req(
+                "POST",
+                "/mcp",
+                headers={"Authorization": "Bearer wrong-token"},
+                json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+            )
+            if r.status_code == 429:
+                saw_429 = True
+                break
+        self.assertTrue(saw_429)

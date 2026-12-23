@@ -139,13 +139,14 @@ class DeskGuardOrchestrator:
         human_token: HumanApprovalToken | None = None,
     ) -> dict[str, Any] | None:
         result.tool_calls += 1
+        call_actor = "human:analyst" if (tool_name == "confirm_action" and human_token is not None) else f"agent:{role}"
         try:
             out = self.guard.wrap_tool_call(
                 incident_id=incident_id,
                 role=role,
                 tool_name=tool_name,
                 arguments=args,
-                executor=lambda name, a: self.client.call_tool(name, a, actor=f"agent:{role}"),
+                executor=lambda name, a: self.client.call_tool(name, a, actor=call_actor),
                 human_token=human_token,
                 current_tool_def=self._tool_defs.get(tool_name),
             )

@@ -5,7 +5,11 @@ from __future__ import annotations
 import argparse
 import hmac
 import json
+import os
 import sys
+import threading
+import time
+from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -212,14 +216,20 @@ class DeskGuardRuntime:
             )
             payload = res.model_dump()
         elif name == "confirm_action":
-            res = self.actions.confirm_action(
-                incident_id=str(args.get("incident_id", "")),
-                nonce=str(args.get("nonce", "")),
-                args_hash=str(args.get("args_hash", "")),
-                approved=bool(args.get("approved", False)),
-                actor="human:analyst" if actor == "agent:mcp" else actor,
-            )
-            payload = res.model_dump()
+            if not actor.startswith("human:"):
+                payload = ErrorEnvelope.make(
+                    "FORBIDDEN",
+                    "confirm_action requires a human-only credential or the dashboard approval endpoint",
+                ).model_dump()
+            else:
+                res = self.actions.confirm_action(
+                    incident_id=str(args.get("incident_id", "")),
+                    nonce=str(args.get("nonce", "")),
+                    args_hash=str(args.get("args_hash", "")),
+                    approved=bool(args.get("approved", False)),
+                    actor=actor,
+                )
+                payload = res.model_dump()
         else:
             payload = ErrorEnvelope.make("UNKNOWN_TOOL", f"Unknown tool '{name}'").model_dump()
 
@@ -234,7 +244,126 @@ def _verify_bearer(auth_header: str | None, expected_token: str) -> bool:
     if len(parts) != 2 or parts[0].lower() != "bearer":
         return False
     presented = parts[1].strip()
-    return bool(presented) and hmac.compare_digest(presented, expected_token)
+    return bool(presented) and hmac.compare_digest(
+        presented.encode("utf-8"), expected_token.encode("utf-8")
+    )
+
+
+class _AuthRateLimiter:
+    def __init__(self, *, max_failures: int = 20, window_seconds: float = 60.0, max_keys: int = 1024) -> None:
+        self._max_failures = max_failures
+        self._window_seconds = window_seconds
+        self._max_keys = max_keys
+        self._failures: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def _prune(self, key: str, now: float) -> deque[float] | None:
+        bucket = self._failures.get(key)
+        if bucket is None:
+            return None
+        cutoff = now - self._window_seconds
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if not bucket:
+            self._failures.pop(key, None)
+            return None
+        return bucket
+
+    def check_limited(self, key: str) -> float | None:
+        now = time.monotonic()
+        with self._lock:
+            bucket = self._prune(key, now)
+            if bucket is None or len(bucket) < self._max_failures:
+                return None
+            return max(1.0, self._window_seconds - (now - bucket[0]))
+
+    def record_failure(self, key: str) -> None:
+        now = time.monotonic()
+        with self._lock:
+            bucket = self._prune(key, now)
+            if bucket is None:
+                if len(self._failures) >= self._max_keys:
+                    oldest_key = next(iter(self._failures))
+                    self._failures.pop(oldest_key, None)
+                bucket = deque()
+                self._failures[key] = bucket
+            bucket.append(now)
+
+    def reset(self, key: str) -> None:
+        with self._lock:
+            self._failures.pop(key, None)
+
+
+class _BodySizeLimitMiddleware:
+    def __init__(self, app: Any, *, max_bytes: int = 1_048_576) -> None:
+        self.app = app
+        self._max_bytes = max_bytes
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        method = str(scope.get("method", "")).upper()
+        path = str(scope.get("path", ""))
+        limited_target = path == "/mcp" or path.startswith("/api/")
+        if not limited_target or method not in {"POST", "PUT", "PATCH"}:
+            await self.app(scope, receive, send)
+            return
+
+        for key, value in scope.get("headers", []):
+            if key.lower() == b"content-length":
+                try:
+                    if int(value.decode("ascii")) > self._max_bytes:
+                        await self._send_413(send)
+                        return
+                except (ValueError, UnicodeDecodeError):
+                    await self._send_413(send)
+                    return
+
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            message = await receive()
+            if message.get("type") == "http.disconnect":
+                return
+            body = message.get("body", b"")
+            total += len(body)
+            if total > self._max_bytes:
+                await self._send_413(send)
+                return
+            chunks.append(body)
+            if not message.get("more_body", False):
+                break
+
+        replayed = False
+        full_body = b"".join(chunks)
+
+        async def _replay_receive() -> dict[str, Any]:
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": full_body, "more_body": False}
+            return {"type": "http.disconnect"}
+
+        await self.app(scope, _replay_receive, send)
+
+    async def _send_413(self, send: Any) -> None:
+        payload = json.dumps(
+            ErrorEnvelope.make(
+                "PAYLOAD_TOO_LARGE", f"Request body exceeds {self._max_bytes} byte limit"
+            ).model_dump()
+        ).encode("utf-8")
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 413,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(payload)).encode("ascii")),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": payload})
 
 
 def build_fastmcp_instance(runtime: DeskGuardRuntime) -> Any | None:
@@ -308,10 +437,27 @@ class _SecurityHeadersMiddleware:
         await self.app(scope, receive, send_with_headers)
 
 
-def create_app(settings: DeskGuardSettings | None = None, *, bearer_token: str | None = None) -> FastAPI:
+def create_app(
+    settings: DeskGuardSettings | None = None,
+    *,
+    bearer_token: str | None = None,
+    human_bearer_token: str | None = None,
+    max_body_bytes: int = 1_048_576,
+    max_sse_subscribers: int = 32,
+    max_sse_seconds: float = 3600.0,
+) -> FastAPI:
     cfg = settings or load_settings()
     token = bearer_token or cfg.resolve_bearer_token(auto_create_for_loopback=True)
-    broadcaster = EventBroadcaster()
+    human_token = (
+        human_bearer_token
+        if human_bearer_token is not None
+        else (os.environ.get("DESKGUARD_HUMAN_TOKEN", "").strip() or None)
+    )
+    has_distinct_human = bool(
+        human_token and not hmac.compare_digest(human_token.encode("utf-8"), token.encode("utf-8"))
+    )
+    auth_limiter = _AuthRateLimiter()
+    broadcaster = EventBroadcaster(max_subscribers=max_sse_subscribers)
     runtime = DeskGuardRuntime(cfg, event_broadcaster=broadcaster)
 
     @asynccontextmanager
@@ -322,17 +468,23 @@ def create_app(settings: DeskGuardSettings | None = None, *, bearer_token: str |
             broadcaster.close()
 
     app = FastAPI(title="DeskGuard-MCP", version=VERSION, lifespan=lifespan)
+    app.add_middleware(_BodySizeLimitMiddleware, max_bytes=max_body_bytes)
     app.add_middleware(_SecurityHeadersMiddleware)
     app.state.runtime = runtime
     app.state.settings = cfg
     app.state.bearer_token = token
+    app.state.human_bearer_token = human_token if has_distinct_human else None
+    app.state.auth_rate_limiter = auth_limiter
     app.state.event_broadcaster = broadcaster
     app.include_router(
         create_dashboard_router(
             runtime=runtime,
             broadcaster=broadcaster,
             bearer_token=token,
+            human_bearer_token=human_token if has_distinct_human else None,
             verify_bearer=_verify_bearer,
+            auth_rate_limiter=auth_limiter,
+            max_stream_seconds=max_sse_seconds,
         )
     )
 
@@ -348,13 +500,33 @@ def create_app(settings: DeskGuardSettings | None = None, *, bearer_token: str |
 
     @app.post("/mcp")
     async def mcp_endpoint(request: Request) -> JSONResponse:
-        if not _verify_bearer(request.headers.get("authorization"), token):
+        client_ip = request.client.host if request.client else "unknown"
+        retry_after = auth_limiter.check_limited(client_ip)
+        if retry_after is not None:
+            return JSONResponse(
+                status_code=429,
+                content=ErrorEnvelope.make(
+                    "RATE_LIMITED", "Too many authentication failures"
+                ).model_dump(),
+                headers={"Retry-After": str(max(1, int(retry_after)))},
+            )
+
+        auth_header = request.headers.get("authorization")
+        if has_distinct_human and human_token and _verify_bearer(auth_header, human_token):
+            actor = "human:operator"
+            is_human_auth = True
+        elif _verify_bearer(auth_header, token):
+            actor = "agent:mcp"
+            is_human_auth = False
+        else:
+            auth_limiter.record_failure(client_ip)
             return JSONResponse(
                 status_code=401,
                 content=ErrorEnvelope.make(
                     "UNAUTHORIZED", "Missing or invalid Bearer token"
                 ).model_dump(),
             )
+        auth_limiter.reset(client_ip)
 
         try:
             body = await request.json()
@@ -381,7 +553,6 @@ def create_app(settings: DeskGuardSettings | None = None, *, bearer_token: str |
         req_id = body.get("id")
         method = str(body.get("method", ""))
         params = body.get("params") if isinstance(body.get("params"), dict) else {}
-        actor = request.headers.get("x-deskguard-actor", "agent:mcp")
 
         # Mirror gateway protocol headers on responses for 2026-07-28 compatibility
         resp_headers = {
@@ -436,6 +607,15 @@ def create_app(settings: DeskGuardSettings | None = None, *, bearer_token: str |
                     headers=resp_headers,
                 )
             resp_headers["Mcp-Name"] = tool_name
+            if tool_name == "confirm_action" and not is_human_auth:
+                return JSONResponse(
+                    status_code=403,
+                    content=ErrorEnvelope.make(
+                        "FORBIDDEN",
+                        "confirm_action requires a human-only credential or the dashboard approval endpoint",
+                    ).model_dump(),
+                    headers=resp_headers,
+                )
             payload = runtime.dispatch_tool(tool_name, arguments, actor=actor)
             is_error = isinstance(payload, dict) and "error" in payload
             return JSONResponse(

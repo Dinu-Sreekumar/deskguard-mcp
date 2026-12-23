@@ -6,6 +6,7 @@ import asyncio
 import json
 import sqlite3
 import threading
+import time
 from collections import deque
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
+import anyio
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -118,9 +120,16 @@ _STOP_SENTINEL: tuple[int, dict[str, Any]] = (-1, {})
 class EventBroadcaster:
     """Thread-safe bounded ring buffer with asyncio subscriber queues for SSE."""
 
-    def __init__(self, *, max_buffer: int = 200, subscriber_queue_size: int = 100) -> None:
+    def __init__(
+        self,
+        *,
+        max_buffer: int = 200,
+        subscriber_queue_size: int = 100,
+        max_subscribers: int = 32,
+    ) -> None:
         self._buffer: deque[tuple[int, dict[str, Any]]] = deque(maxlen=max_buffer)
         self._subscriber_queue_size = subscriber_queue_size
+        self._max_subscribers = max_subscribers
         self._subscribers: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[tuple[int, dict[str, Any]]]]] = []
         self._lock = threading.Lock()
         self._seq = 0
@@ -181,6 +190,8 @@ class EventBroadcaster:
         )
         sub = (loop, queue)
         with self._lock:
+            if not self._closed and len(self._subscribers) >= self._max_subscribers:
+                raise RuntimeError("MAX_SSE_SUBSCRIBERS")
             snapshot = list(self._buffer)
             if not self._closed:
                 self._subscribers.append(sub)
@@ -330,12 +341,44 @@ def create_dashboard_router(
     bearer_token: str,
     verify_bearer: Callable[[str | None, str], bool],
     eval_results_dir: Path | None = None,
+    human_bearer_token: str | None = None,
+    auth_rate_limiter: Any | None = None,
+    max_stream_seconds: float = 3600.0,
 ) -> APIRouter:
     router = APIRouter(prefix="/api", tags=["dashboard"])
+    has_distinct_human = bool(
+        human_bearer_token and not verify_bearer(f"Bearer {human_bearer_token}", bearer_token)
+    )
 
-    def _check_auth(request: Request) -> JSONResponse | None:
-        if not verify_bearer(request.headers.get("authorization"), bearer_token):
+    def _client_ip(request: Request) -> str:
+        return request.client.host if request.client else "unknown"
+
+    def _check_auth(request: Request, *, require_human: bool = False) -> JSONResponse | None:
+        client_ip = _client_ip(request)
+        if auth_rate_limiter is not None:
+            retry_after = auth_rate_limiter.check_limited(client_ip)
+            if retry_after is not None:
+                return JSONResponse(
+                    status_code=429,
+                    content=ErrorEnvelope.make(
+                        "RATE_LIMITED", "Too many authentication failures"
+                    ).model_dump(),
+                    headers={"Retry-After": str(max(1, int(retry_after)))},
+                )
+        auth_header = request.headers.get("authorization")
+        ok = False
+        if require_human and has_distinct_human and human_bearer_token:
+            ok = verify_bearer(auth_header, human_bearer_token)
+        else:
+            ok = verify_bearer(auth_header, bearer_token) or (
+                has_distinct_human and bool(human_bearer_token) and verify_bearer(auth_header, human_bearer_token)
+            )
+        if not ok:
+            if auth_rate_limiter is not None:
+                auth_rate_limiter.record_failure(client_ip)
             return _unauthorized_response()
+        if auth_rate_limiter is not None:
+            auth_rate_limiter.reset(client_ip)
         return None
 
     @router.get("/stream")
@@ -348,7 +391,17 @@ def create_dashboard_router(
         if auth_err is not None:
             return auth_err
 
-        snapshot, sub = broadcaster.subscribe()
+        try:
+            snapshot, sub = broadcaster.subscribe()
+        except RuntimeError:
+            return JSONResponse(
+                status_code=503,
+                content=ErrorEnvelope.make(
+                    "TOO_MANY_STREAMS", "Maximum concurrent SSE subscribers reached"
+                ).model_dump(),
+            )
+
+        deadline = time.monotonic() + max_stream_seconds
 
         async def _event_generator():
             last_seq = 0
@@ -368,11 +421,14 @@ def create_dashboard_router(
 
                 _, queue = sub
                 while True:
-                    if await request.is_disconnected():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or await request.is_disconnected():
                         return
                     try:
-                        seq, evt = await asyncio.wait_for(queue.get(), timeout=15.0)
+                        seq, evt = await asyncio.wait_for(queue.get(), timeout=min(15.0, remaining))
                     except TimeoutError:
+                        if time.monotonic() >= deadline:
+                            return
                         yield ": keepalive\n\n"
                         continue
                     if seq == _STOP_SENTINEL[0]:
@@ -472,16 +528,10 @@ def create_dashboard_router(
                 conn.close()
 
         if conn_existed:
-            try:
-                chain_result = runtime.audit_store.verify_chain()
-                chain_verification = asdict(chain_result)
-            except sqlite3.OperationalError:
-                chain_verification = {
-                    "valid": True,
-                    "entries_checked": 0,
-                    "broken_at_id": None,
-                    "reason": "",
-                }
+            chain_result = await anyio.to_thread.run_sync(
+                lambda: runtime.audit_store.verify_chain(read_only=True)
+            )
+            chain_verification = asdict(chain_result)
         else:
             chain_verification = {
                 "valid": True,
@@ -616,10 +666,12 @@ def create_dashboard_router(
         body: MRTRDecisionRequest,
         request: Request,
     ) -> JSONResponse:
-        auth_err = _check_auth(request)
+        auth_err = _check_auth(request, require_human=True)
         if auth_err is not None:
             return auth_err
-        return _handle_mrtr_decision(nonce=nonce, body=body, approved=True)
+        return await anyio.to_thread.run_sync(
+            lambda: _handle_mrtr_decision(nonce=nonce, body=body, approved=True)
+        )
 
     @router.post("/pending-actions/{nonce}/deny")
     async def deny_pending_action(
@@ -627,10 +679,12 @@ def create_dashboard_router(
         body: MRTRDecisionRequest,
         request: Request,
     ) -> JSONResponse:
-        auth_err = _check_auth(request)
+        auth_err = _check_auth(request, require_human=True)
         if auth_err is not None:
             return auth_err
-        return _handle_mrtr_decision(nonce=nonce, body=body, approved=False)
+        return await anyio.to_thread.run_sync(
+            lambda: _handle_mrtr_decision(nonce=nonce, body=body, approved=False)
+        )
 
     @router.get("/eval-summary")
     async def get_eval_summary(request: Request) -> JSONResponse:
