@@ -195,6 +195,22 @@ Copy [`.env.example`](./.env.example) to `.env`. Variables already set in your s
 | `DESKGUARD_WORKPULSE_URL` | *(unset; RO `workpulse.db`)* | Optional DevDesk WorkPulse base URL |
 | `DESKGUARD_DEVDESK_TIMEOUT_MS` | `300` | Fail-silent peer timeout budget (ms) |
 
+## Uninstall
+
+No `sudo` or Administrator rights required. Each component (repo, local data/config/audit logs, `uv`-managed Python 3.12, and `uv`) is prompted individually with default **No**, and shared tools (`uv`-managed Python 3.12 and `uv`) require an extra typed confirmation (`DELETE-PYTHON` / `DELETE-UV`).
+
+**Linux / macOS:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Dinu-Sreekumar/deskguard-mcp/main/uninstall.sh | bash
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/Dinu-Sreekumar/deskguard-mcp/main/uninstall.ps1 | iex
+```
+
 ## Further Reading
 
 - [SYSTEM_SPEC.md](./SYSTEM_SPEC.md): Design specification
