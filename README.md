@@ -195,9 +195,30 @@ Copy [`.env.example`](./.env.example) to `.env`. Variables already set in your s
 | `DESKGUARD_WORKPULSE_URL` | *(unset; RO `workpulse.db`)* | Optional DevDesk WorkPulse base URL |
 | `DESKGUARD_DEVDESK_TIMEOUT_MS` | `300` | Fail-silent peer timeout budget (ms) |
 
+## Repair
+
+If you accidentally deleted files or broke the virtual environment, run repair mode (no `sudo` or Administrator rights required):
+
+**Linux / macOS:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Dinu-Sreekumar/deskguard-mcp/main/install.sh | bash -s -- --repair
+```
+
+**Windows (PowerShell):**
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Dinu-Sreekumar/deskguard-mcp/main/install.ps1))) -Repair
+```
+
+- Resolves the target directory via `DESKGUARD_INSTALL_DIR`, the default install path, or the recorded `install_dir` marker file.
+- If `.git` is intact, restores missing/deleted tracked files via `git checkout -- .` and runs `git pull --ff-only` when clean (warns and skips pull if uncommitted edits exist).
+- If `.git` is missing or corrupted, asks `[y/N]` before re-cloning cleanly (preserving `.env` if present).
+- Rebuilds `.venv` if missing or broken (`python >= 3.12` and `pip` present), runs `scripts/dev.py install`, re-records the `install_dir` marker, and runs `doctor`.
+
 ## Uninstall
 
-No `sudo` or Administrator rights required. Each component (repo, local data/config/audit logs, `uv`-managed Python 3.12, and `uv`) is prompted individually with default **No**, and shared tools (`uv`-managed Python 3.12 and `uv`) require an extra typed confirmation (`DELETE-PYTHON` / `DELETE-UV`).
+No `sudo` or Administrator rights required. If no interactive terminal (TTY) is detected, the uninstaller prints manual removal commands and exits safely without deleting anything.
 
 **Linux / macOS:**
 
@@ -210,6 +231,13 @@ curl -fsSL https://raw.githubusercontent.com/Dinu-Sreekumar/deskguard-mcp/main/u
 ```powershell
 irm https://raw.githubusercontent.com/Dinu-Sreekumar/deskguard-mcp/main/uninstall.ps1 | iex
 ```
+
+Each component is prompted individually (default **No**), ending with a **Removed / Kept** summary:
+
+1. **Repo & `.venv`**: Checks the default/override path, auto-discovers custom paths via the `install_dir` marker (`scripts/dev.py install-dir`), and falls back to a native GUI folder picker (macOS `osascript`, Linux `zenity`/`kdialog`, Windows `FolderBrowserDialog`) or terminal text prompt. Enforces `/`, `$HOME`, drive-root, and `%USERPROFILE%` guards; damaged/incomplete installs matching the marker or DeskGuard remnants ask an extra confirmation and require typing `DELETE-PARTIAL` when `scripts/dev.py` is missing.
+2. **Local data, config, & state**: Removes existing XDG (`~/.local/share/deskguard`, `~/.config/deskguard`, `~/.local/state/deskguard`) or AppData (`%LOCALAPPDATA%\deskguard`, `%APPDATA%\deskguard`) directories, or cleans up only the stale `install_dir` marker if the repo was deleted and config/data is kept.
+3. **`uv`-managed Python 3.12**: Requires typing `DELETE-PYTHON` to confirm; system Python (`dnf`/`apt`/`brew`/`winget`) is left untouched.
+4. **User-local `uv` binary**: Only offers removal for `~/.local/bin/uv` (`uvx`) or `%USERPROFILE%\.local\bin\uv.exe` (`uvx.exe`) and requires typing `DELETE-UV` to confirm.
 
 ## Further Reading
 
