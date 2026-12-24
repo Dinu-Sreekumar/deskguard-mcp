@@ -12,7 +12,6 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import quote
 
 import anyio
 from fastapi import APIRouter, Query, Request
@@ -237,7 +236,7 @@ def _connect_state_ro(db_path: Path) -> sqlite3.Connection | None:
     resolved = Path(db_path).resolve()
     if not resolved.is_file():
         return None
-    uri = f"file:{quote(resolved.as_posix(), safe='/')}?mode=ro"
+    uri = f"{resolved.as_uri()}?mode=ro"
     conn = sqlite3.connect(uri, uri=True, timeout=2.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA query_only = ON;")

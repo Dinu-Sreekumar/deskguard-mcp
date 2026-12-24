@@ -23,7 +23,13 @@ from deskguard_agent.orchestrator import DeskGuardOrchestrator
 from deskguard_server.app import create_app, server_main
 from deskguard_server.collector import collector_main
 from deskguard_server.sandbox import SandboxRunner
-from shared.config import config_dir, ensure_dirs, load_dotenv_file, load_settings
+from shared.config import (
+    config_dir,
+    ensure_dirs,
+    load_dotenv_file,
+    load_settings,
+    restrict_file_permissions,
+)
 from shared.db import AuditStore
 from shared.schemas import MRTRChallenge
 
@@ -187,6 +193,10 @@ def _check_port_available(host: str, port: int) -> tuple[bool, str]:
         sock.close()
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 def _cmd_doctor(_args: argparse.Namespace) -> int:
     hard_failures = 0
 
@@ -201,11 +211,16 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
     if sys.version_info >= (3, 12):
         report("PASS", "Python", f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")
     else:
+        install_hint = (
+            "Install Python 3.12+ and recreate .venv via `py scripts/dev.py install`."
+            if _is_windows()
+            else "Install Python 3.12+ and recreate .venv via `make venv && make install`."
+        )
         report(
             "FAIL",
             "Python",
             f"Found {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}; requires >= 3.12.",
-            "Install Python 3.12+ and recreate .venv via `make venv && make install`.",
+            install_hint,
         )
 
     settings = load_settings()
@@ -215,11 +230,16 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
         report("PASS", "Sandbox", f"Isolated backend available ({sandbox.backend}).")
     else:
         detail = sandbox.probe_error or "no isolated backend found"
+        sandbox_hint = (
+            "Install Podman Desktop and run: `podman machine init && podman machine start && podman pull docker.io/library/python:3.12-slim`."
+            if _is_windows()
+            else "Install bubblewrap (`bwrap`) or rootless `podman`."
+        )
         report(
             "WARN",
             "Sandbox",
             f"Unavailable ({detail}); py_analyze will fail closed.",
-            "Install bubblewrap (`bwrap`) or rootless `podman`.",
+            sandbox_hint,
         )
 
     env_token = (settings.bearer_token or os.environ.get("DESKGUARD_BEARER_TOKEN", "")).strip()
@@ -227,16 +247,23 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
     if env_token:
         report("PASS", "Token", "DESKGUARD_BEARER_TOKEN is set in environment.")
     elif token_file.is_file():
-        mode = stat.S_IMODE(token_file.stat().st_mode)
-        if mode == 0o600:
-            report("PASS", "Token", f"{token_file} exists with mode 0600.")
-        else:
+        if _is_windows():
             report(
-                "WARN",
+                "PASS",
                 "Token",
-                f"{token_file} has permissions {oct(mode)} (expected 0o600).",
-                f"Run `chmod 600 {token_file}` to restrict access.",
+                f"{token_file} exists (protected via per-user NTFS ACL).",
             )
+        else:
+            mode = stat.S_IMODE(token_file.stat().st_mode)
+            if mode == 0o600:
+                report("PASS", "Token", f"{token_file} exists with mode 0600.")
+            else:
+                report(
+                    "WARN",
+                    "Token",
+                    f"{token_file} has permissions {oct(mode)} (expected 0o600).",
+                    f"Run `chmod 600 {token_file}` to restrict access.",
+                )
     else:
         report(
             "WARN",
@@ -353,6 +380,7 @@ def _cmd_token_rotate(args: argparse.Namespace) -> int:
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp_path, token_path)
+        restrict_file_permissions(token_path)
     except Exception:
         try:
             tmp_path.unlink(missing_ok=True)

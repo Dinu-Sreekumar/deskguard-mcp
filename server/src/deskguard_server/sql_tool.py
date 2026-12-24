@@ -7,7 +7,6 @@ import sqlite3
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 from shared.config import DeskGuardSettings
 from shared.db import AuditStore
@@ -365,7 +364,7 @@ def execute_sql_query(
             f"Telemetry database not found at {db_path.name}",
         )
 
-    uri = f"file:{quote(db_path.as_posix(), safe='/:')}?mode=ro"
+    uri = f"{db_path.as_uri()}?mode=ro"
     conn: sqlite3.Connection | None = None
     try:
         conn = sqlite3.connect(uri, uri=True, timeout=2.0)

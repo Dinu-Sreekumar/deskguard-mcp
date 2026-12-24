@@ -332,12 +332,29 @@ class ActionGate:
                 tainted_context=tainted_ctx,
             )
 
+        if os.name == "nt":
+            self.audit_store.append(
+                incident_id=incident_id,
+                tool_name="confirm_action",
+                actor=actor,
+                decision="DENIED",
+                tainted_context=tainted_ctx,
+                details={"nonce": nonce, "reason": "UNSUPPORTED_PLATFORM", "platform": os.name},
+            )
+            return ErrorEnvelope.make(
+                "UNSUPPORTED_PLATFORM",
+                "Live action execution (DESKGUARD_ALLOW_EXEC=1) is not supported on Windows; kill/nft/systemctl require POSIX. Keep dry_run mode enabled.",
+                platform=os.name,
+            )
+
         try:
             proc = subprocess.run(
                 argv,
                 shell=False,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=5.0,
                 check=False,
             )

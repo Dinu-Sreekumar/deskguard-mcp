@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 import os
-import selectors
 import shutil
 import subprocess
+import threading
 import time
 from typing import Any
 
@@ -30,11 +30,10 @@ def _run_capped_subprocess(
     max_stderr: int = MAX_STDERR_BYTES,
 ) -> tuple[int, str, str, bool]:
     payload_bytes = payload_str.encode("utf-8")
-    view = memoryview(payload_bytes)
-    written = 0
     stdout_buf = bytearray()
     stderr_buf = bytearray()
-    output_exceeded = False
+    buf_lock = threading.Lock()
+    exceeded = threading.Event()
     deadline = time.monotonic() + timeout
 
     proc = subprocess.Popen(
@@ -45,94 +44,141 @@ def _run_capped_subprocess(
         env={},
         bufsize=0,
     )
-    sel = selectors.DefaultSelector()
-    try:
-        assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
-        os.set_blocking(proc.stdin.fileno(), False)
-        os.set_blocking(proc.stdout.fileno(), False)
-        os.set_blocking(proc.stderr.fileno(), False)
 
-        if len(view) > 0:
-            sel.register(proc.stdin, selectors.EVENT_WRITE, data="stdin")
-        else:
-            proc.stdin.close()
-        sel.register(proc.stdout, selectors.EVENT_READ, data="stdout")
-        sel.register(proc.stderr, selectors.EVENT_READ, data="stderr")
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
 
-        while sel.get_map():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                proc.kill()
-                proc.wait(timeout=1.0)
-                raise subprocess.TimeoutExpired(cmd, timeout)
-            events = sel.select(timeout=min(remaining, 0.25))
-            for key, _ in events:
-                tag = key.data
-                if tag == "stdin":
-                    try:
-                        chunk_written = os.write(proc.stdin.fileno(), view[written : written + 16_384])
-                        written += chunk_written
-                    except (BrokenPipeError, OSError):
-                        written = len(view)
-                    if written >= len(view):
-                        sel.unregister(proc.stdin)
-                        proc.stdin.close()
-                elif tag == "stdout":
-                    try:
-                        chunk = os.read(proc.stdout.fileno(), 4_096)
-                    except BlockingIOError:
-                        continue
-                    if not chunk:
-                        sel.unregister(proc.stdout)
-                        proc.stdout.close()
-                        continue
-                    if len(stdout_buf) + len(chunk) > max_stdout:
-                        stdout_buf.extend(chunk[: max(0, max_stdout - len(stdout_buf))])
-                        output_exceeded = True
-                        proc.kill()
-                        proc.wait(timeout=1.0)
-                        return proc.returncode or -9, stdout_buf.decode("utf-8", "replace"), stderr_buf.decode("utf-8", "replace"), True
-                    stdout_buf.extend(chunk)
-                elif tag == "stderr":
-                    try:
-                        chunk = os.read(proc.stderr.fileno(), 4_096)
-                    except BlockingIOError:
-                        continue
-                    if not chunk:
-                        sel.unregister(proc.stderr)
-                        proc.stderr.close()
-                        continue
-                    if len(stderr_buf) + len(chunk) > max_stderr:
-                        stderr_buf.extend(chunk[: max(0, max_stderr - len(stderr_buf))])
-                        output_exceeded = True
-                        proc.kill()
-                        proc.wait(timeout=1.0)
-                        return proc.returncode or -9, stdout_buf.decode("utf-8", "replace"), stderr_buf.decode("utf-8", "replace"), True
-                    stderr_buf.extend(chunk)
-
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            proc.kill()
-            proc.wait(timeout=1.0)
-            raise subprocess.TimeoutExpired(cmd, timeout)
-        returncode = proc.wait(timeout=remaining)
-    except subprocess.TimeoutExpired:
+    def _kill_proc() -> None:
         try:
             proc.kill()
+        except OSError:
+            pass
+
+    def _read_stream(stream: Any, buf: bytearray, cap: int) -> None:
+        try:
+            while True:
+                chunk = stream.read(4_096)
+                if not chunk:
+                    break
+                with buf_lock:
+                    remaining_cap = cap - len(buf)
+                    if len(chunk) > remaining_cap:
+                        if remaining_cap > 0:
+                            buf.extend(chunk[:remaining_cap])
+                        exceeded.set()
+                        _kill_proc()
+                        break
+                    buf.extend(chunk)
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    def _write_stdin(stream: Any, data: bytes) -> None:
+        try:
+            view = memoryview(data)
+            written = 0
+            while written < len(view) and not exceeded.is_set():
+                chunk = view[written : written + 16_384]
+                n = stream.write(chunk)
+                if n is None:
+                    written += len(chunk)
+                elif n == 0:
+                    break
+                else:
+                    written += n
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    threads: list[threading.Thread] = []
+    if payload_bytes:
+        writer = threading.Thread(
+            target=_write_stdin,
+            args=(proc.stdin, payload_bytes),
+            daemon=True,
+        )
+        writer.start()
+        threads.append(writer)
+    else:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+
+    stdout_thread = threading.Thread(
+        target=_read_stream,
+        args=(proc.stdout, stdout_buf, max_stdout),
+        daemon=True,
+    )
+    stderr_thread = threading.Thread(
+        target=_read_stream,
+        args=(proc.stderr, stderr_buf, max_stderr),
+        daemon=True,
+    )
+    stdout_thread.start()
+    stderr_thread.start()
+    threads.extend((stdout_thread, stderr_thread))
+
+    try:
+        while True:
+            if exceeded.is_set():
+                _kill_proc()
+                try:
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    pass
+                for t in (stdout_thread, stderr_thread):
+                    t.join(timeout=0.5)
+                with buf_lock:
+                    out_text = stdout_buf.decode("utf-8", "replace")
+                    err_text = stderr_buf.decode("utf-8", "replace")
+                return proc.returncode or -9, out_text, err_text, True
+
+            if proc.poll() is not None:
+                break
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                _kill_proc()
+                try:
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    pass
+                raise subprocess.TimeoutExpired(cmd, timeout)
+
+            exceeded.wait(timeout=min(remaining, 0.02))
+
+        for t in (stdout_thread, stderr_thread):
+            rem = max(0.0, deadline - time.monotonic())
+            t.join(timeout=min(rem, 1.0))
+
+        with buf_lock:
+            out_text = stdout_buf.decode("utf-8", "replace")
+            err_text = stderr_buf.decode("utf-8", "replace")
+        is_exceeded = exceeded.is_set()
+        rc = (proc.returncode or -9) if is_exceeded else int(proc.returncode or 0)
+        return rc, out_text, err_text, is_exceeded
+    except subprocess.TimeoutExpired:
+        _kill_proc()
+        try:
             proc.wait(timeout=1.0)
         except Exception:
             pass
         raise
     finally:
-        sel.close()
         for pipe in (proc.stdin, proc.stdout, proc.stderr):
             if pipe is not None and not pipe.closed:
                 try:
                     pipe.close()
                 except OSError:
                     pass
-
-    return returncode, stdout_buf.decode("utf-8", "replace"), stderr_buf.decode("utf-8", "replace"), output_exceeded
 
 # Bootstrap executed inside the isolated container/namespace.
 # Receives JSON on stdin ONLY — user script and rows are never string-interpolated.
@@ -143,11 +189,17 @@ import ipaddress
 import json
 import math
 import re
-import resource
 import statistics
 import sys
 
+try:
+    import resource
+except ImportError:
+    resource = None
+
 def _apply_limits(mem_bytes, cpu_secs):
+    if resource is None:
+        return
     for lim, val in (
         (resource.RLIMIT_CPU, (cpu_secs, cpu_secs)),
         (resource.RLIMIT_NOFILE, (16, 16)),
@@ -232,7 +284,7 @@ def build_podman_command(
 ) -> list[str]:
     """Construct hardened rootless Podman invocation (--network=none, read-only, dropped caps)."""
     return [
-        shutil.which("podman") or "/usr/bin/podman",
+        shutil.which("podman") or ("podman" if os.name == "nt" else "/usr/bin/podman"),
         "run",
         "--rm",
         "-i",
@@ -254,6 +306,8 @@ def build_podman_command(
 
 
 def _probe_bwrap() -> tuple[bool, str]:
+    if os.name == "nt":
+        return False, "bwrap is unavailable on Windows"
     bwrap_bin = shutil.which("bwrap")
     if not bwrap_bin:
         return False, "bwrap binary not found"
@@ -263,6 +317,8 @@ def _probe_bwrap() -> tuple[bool, str]:
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=3.0,
             check=False,
         )
@@ -278,7 +334,6 @@ def _probe_podman(image: str) -> tuple[bool, str]:
     if not podman_bin:
         return False, "podman binary not found"
     try:
-        # Check if image exists locally first so startup never stalls pulling from network
         insp = subprocess.run(
             [podman_bin, "image", "exists", image],
             capture_output=True,
@@ -288,7 +343,15 @@ def _probe_podman(image: str) -> tuple[bool, str]:
         if insp.returncode != 0:
             return False, f"local podman image '{image}' not present"
         cmd = build_podman_command(image, "import json, math, statistics, re, ipaddress; print('ok')")
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=6.0, check=False)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=6.0,
+            check=False,
+        )
         if proc.returncode == 0 and proc.stdout.strip() == "ok":
             return True, ""
         return False, (proc.stderr or proc.stdout).strip()[:200]
@@ -310,12 +373,15 @@ class SandboxRunner:
         errors: list[str] = []
 
         if choice in ("bwrap", "auto"):
-            ok, err = _probe_bwrap()
-            if ok:
-                self.backend = "bwrap"
-                self.probe_error = ""
-                return self.backend
-            errors.append(f"bwrap: {err}")
+            if os.name == "nt":
+                errors.append("bwrap: unavailable on Windows")
+            else:
+                ok, err = _probe_bwrap()
+                if ok:
+                    self.backend = "bwrap"
+                    self.probe_error = ""
+                    return self.backend
+                errors.append(f"bwrap: {err}")
 
         if choice in ("podman", "auto"):
             ok, err = _probe_podman(self.settings.podman_image)
