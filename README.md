@@ -8,13 +8,44 @@ Logs & Telemetry -> Prompt/Tool Guard -> Sandbox / Read-Only SQL -> Human Approv
 
 ## Quickstart
 
+### One-Command Install
+
+No `sudo` or Administrator rights required.
+
+**Linux / macOS:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Dinu-Sreekumar/deskguard-mcp/main/install.sh | bash
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/Dinu-Sreekumar/deskguard-mcp/main/install.ps1 | iex
+```
+
+> Inspect [`install.sh`](./install.sh) / [`install.ps1`](./install.ps1) before piping to a shell, or follow the manual setup steps below. Override the target path with `DESKGUARD_INSTALL_DIR` (defaults: `~/.local/share/deskguard-mcp` on POSIX, `%LOCALAPPDATA%\deskguard-mcp` on Windows).
+
+### Manual Setup
+
 Set up the repo, verify your environment, and launch an offline demo (no API key or Ollama required):
+
+**Linux / macOS (`make` or `python3 scripts/dev.py`):**
 
 ```bash
 cp .env.example .env
-make install
-make doctor
-make demo
+make install          # or: python3 scripts/dev.py install
+make doctor           # or: python3 scripts/dev.py doctor
+make demo             # or: python3 scripts/dev.py demo
+```
+
+**Windows (PowerShell, no `make` required):**
+
+```powershell
+Copy-Item .env.example .env
+py scripts\dev.py install
+py scripts\dev.py doctor
+py scripts\dev.py demo
 ```
 
 In a second terminal, start the local dashboard and open `http://127.0.0.1:5173`:
@@ -23,12 +54,12 @@ In a second terminal, start the local dashboard and open `http://127.0.0.1:5173`
 npm --prefix dashboard run dev
 ```
 
-Paste the bearer token printed by `make demo` into the dashboard sign-in prompt. The token stays in browser `sessionStorage` and is sent only in the `Authorization: Bearer` header.
+Paste the bearer token printed by `demo` into the dashboard sign-in prompt. The token stays in browser `sessionStorage` and is sent only in the `Authorization: Bearer` header.
 
 Run all Python tests plus dashboard typecheck and build:
 
 ```bash
-make test
+make test             # or: python3 scripts/dev.py test  /  py scripts\dev.py test
 ```
 
 Other common commands:
