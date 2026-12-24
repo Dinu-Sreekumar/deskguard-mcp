@@ -5,11 +5,13 @@ INSTALL_DIR="${DESKGUARD_INSTALL_DIR:-$HOME/.local/share/deskguard-mcp}"
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/deskguard"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/deskguard"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/deskguard"
+MARKER_FILE="$CONFIG_DIR/install_dir"
 LOCAL_UV="$HOME/.local/bin/uv"
 LOCAL_UVX="$HOME/.local/bin/uvx"
 
 REMOVED=()
 KEPT=()
+REPO_REMOVED=0
 
 add_removed() { REMOVED+=("$1"); }
 add_kept() { KEPT+=("$1"); }
@@ -44,6 +46,57 @@ prompt_confirm_exact() {
     return 0
   fi
   return 1
+}
+
+prompt_text() {
+  local prompt="$1"
+  local reply=""
+  if ! (exec </dev/tty) 2>/dev/null; then
+    return 2
+  fi
+  printf '%s ' "$prompt" >/dev/tty
+  if ! IFS= read -r reply </dev/tty; then
+    return 1
+  fi
+  printf '%s' "$reply"
+  return 0
+}
+
+expand_user_path() {
+  local raw="$1"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import os, sys; print(os.path.expandvars(os.path.expanduser(sys.argv[1])))' "$raw"
+    return 0
+  fi
+  case "$raw" in
+    "~") printf '%s' "$HOME" ;;
+    "~/"*) printf '%s/%s' "$HOME" "${raw#\~/}" ;;
+    "\$HOME") printf '%s' "$HOME" ;;
+    "\$HOME/"*) printf '%s/%s' "$HOME" "${raw#\$HOME/}" ;;
+    "\${HOME}") printf '%s' "$HOME" ;;
+    "\${HOME}/"*) printf '%s/%s' "$HOME" "${raw#\$\{HOME\}/}" ;;
+    *) printf '%s' "$raw" ;;
+  esac
+}
+
+resolve_via_dev_py() {
+  local dir="$1"
+  local py=""
+  if [ -f "$dir/scripts/dev.py" ]; then
+    if [ -x "$dir/.venv/bin/python" ]; then
+      py="$dir/.venv/bin/python"
+    elif command -v python3 >/dev/null 2>&1; then
+      py="python3"
+    fi
+    if [ -n "$py" ]; then
+      local out=""
+      if out="$("$py" "$dir/scripts/dev.py" install-dir 2>/dev/null)" && [ -n "$out" ]; then
+        printf '%s' "$out"
+        return 0
+      fi
+    fi
+  fi
+  printf '%s' "$dir"
 }
 
 find_uv() {
@@ -100,21 +153,58 @@ printf 'DeskGuard-MCP Uninstaller (no sudo required)\n'
 printf 'Each component will be asked individually (default: No).\n\n'
 
 printf '[1/4] DeskGuard-MCP installation\n'
-if [ ! -e "$INSTALL_DIR" ]; then
-  printf '  Not found at %s (skipping).\n' "$INSTALL_DIR"
-elif ! is_deskguard_checkout "$INSTALL_DIR"; then
-  printf '  WARNING: %s does not look like a DeskGuard-MCP checkout (missing scripts/dev.py or server/.venv). Refusing to delete.\n' "$INSTALL_DIR"
-  add_kept "$INSTALL_DIR (unrecognized directory, refused to delete)"
+TARGET_DIR=""
+if [ -e "$INSTALL_DIR" ] && is_deskguard_checkout "$INSTALL_DIR"; then
+  TARGET_DIR="$INSTALL_DIR"
 else
+  printf '  No DeskGuard-MCP installation found at %s.\n' "$INSTALL_DIR"
+  if [ -f "$MARKER_FILE" ]; then
+    RECORDED_DIR="$(head -n 1 "$MARKER_FILE" | tr -d '\r')"
+    RECORDED_DIR="${RECORDED_DIR#"${RECORDED_DIR%%[![:space:]]*}"}"
+    RECORDED_DIR="${RECORDED_DIR%"${RECORDED_DIR##*[![:space:]]}"}"
+    if [ -n "$RECORDED_DIR" ] && [ -d "$RECORDED_DIR" ] && [ -f "$RECORDED_DIR/scripts/dev.py" ]; then
+      RESOLVED_DIR="$(resolve_via_dev_py "$RECORDED_DIR")"
+      if is_deskguard_checkout "$RESOLVED_DIR"; then
+        rc=0
+        prompt_yes_no "  Found a recorded installation at $RESOLVED_DIR (via install-dir). Use this path? [y/N]" || rc=$?
+        if [ "$rc" -eq 0 ]; then
+          TARGET_DIR="$RESOLVED_DIR"
+        fi
+      fi
+    fi
+  fi
+
+  if [ -z "$TARGET_DIR" ]; then
+    CUSTOM_INPUT=""
+    if CUSTOM_INPUT="$(prompt_text "  Enter custom DeskGuard-MCP path (or press Enter to skip):")"; then
+      CUSTOM_INPUT="${CUSTOM_INPUT#"${CUSTOM_INPUT%%[![:space:]]*}"}"
+      CUSTOM_INPUT="${CUSTOM_INPUT%"${CUSTOM_INPUT##*[![:space:]]}"}"
+      if [ -n "$CUSTOM_INPUT" ]; then
+        CUSTOM_EXPANDED="$(expand_user_path "$CUSTOM_INPUT")"
+        if is_deskguard_checkout "$CUSTOM_EXPANDED"; then
+          TARGET_DIR="$CUSTOM_EXPANDED"
+        else
+          printf '  WARNING: %s does not look like a DeskGuard-MCP checkout (missing scripts/dev.py or server/.venv). Refusing to delete.\n' "$CUSTOM_EXPANDED"
+          add_kept "$CUSTOM_EXPANDED (unrecognized directory, refused to delete)"
+        fi
+      else
+        printf '  Skipping Step 1.\n'
+      fi
+    fi
+  fi
+fi
+
+if [ -n "$TARGET_DIR" ]; then
   rc=0
-  prompt_yes_no "  Remove DeskGuard-MCP installation at $INSTALL_DIR? [y/N]" || rc=$?
+  prompt_yes_no "  Remove DeskGuard-MCP installation at $TARGET_DIR? [y/N]" || rc=$?
   if [ "$rc" -eq 0 ]; then
-    rm -rf "$INSTALL_DIR"
-    printf '  Removed %s\n' "$INSTALL_DIR"
-    add_removed "$INSTALL_DIR"
+    rm -rf "$TARGET_DIR"
+    printf '  Removed %s\n' "$TARGET_DIR"
+    add_removed "$TARGET_DIR"
+    REPO_REMOVED=1
   else
-    printf '  Kept %s\n' "$INSTALL_DIR"
-    add_kept "$INSTALL_DIR"
+    printf '  Kept %s\n' "$TARGET_DIR"
+    add_kept "$TARGET_DIR"
   fi
 fi
 
@@ -155,6 +245,11 @@ else
       add_kept "$d"
     done
     printf '  Kept DeskGuard local data/config/state directories.\n'
+    if [ "$REPO_REMOVED" -eq 1 ] && [ -f "$MARKER_FILE" ]; then
+      rm -f "$MARKER_FILE"
+      printf '  Removed stale install_dir marker at %s\n' "$MARKER_FILE"
+      add_removed "$MARKER_FILE"
+    fi
   fi
 fi
 

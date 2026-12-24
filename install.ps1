@@ -153,6 +153,24 @@ Write-Host "Installing dependencies with $pyCmd $($pyArgs -join ' ') ($pyVersion
 & $pyCmd @pyArgs $devScript install
 if ($LASTEXITCODE -ne 0) { Fail "Installation failed with exit code $LASTEXITCODE." }
 
+$markerBase = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } elseif ($env:APPDATA) { $env:APPDATA } else { Join-Path $HOME "AppData\Roaming" }
+$markerDir = Join-Path $markerBase "deskguard"
+if (-not (Test-Path $markerDir)) {
+    New-Item -ItemType Directory -Force -Path $markerDir | Out-Null
+}
+$prevPref = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+$resolvedOut = & $pyCmd @pyArgs $devScript install-dir 2>$null
+$resolvedCode = $LASTEXITCODE
+$ErrorActionPreference = $prevPref
+if ($resolvedCode -eq 0 -and $resolvedOut) {
+    $resolvedInstallDir = ($resolvedOut | Select-Object -Last 1).ToString().Trim()
+} else {
+    $resolvedInstallDir = $installDir
+}
+$markerFile = Join-Path $markerDir "install_dir"
+Set-Content -Path $markerFile -Value $resolvedInstallDir -Encoding UTF8 -NoNewline
+
 $envFile = Join-Path $installDir ".env"
 $envExample = Join-Path $installDir ".env.example"
 if (-not (Test-Path $envFile) -and (Test-Path $envExample)) {

@@ -126,6 +126,14 @@ fi
 printf 'Installing dependencies (no sudo required)...\n'
 "$PY_EXE" "$INSTALL_DIR/scripts/dev.py" install
 
+MARKER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/deskguard"
+MARKER_FILE="$MARKER_DIR/install_dir"
+mkdir -p "$MARKER_DIR"
+chmod 700 "$MARKER_DIR" 2>/dev/null || true
+RESOLVED_INSTALL_DIR="$("$PY_EXE" "$INSTALL_DIR/scripts/dev.py" install-dir 2>/dev/null || printf '%s' "$INSTALL_DIR")"
+printf '%s\n' "$RESOLVED_INSTALL_DIR" > "$MARKER_FILE"
+chmod 600 "$MARKER_FILE" 2>/dev/null || true
+
 if [ ! -f "$INSTALL_DIR/.env" ] && [ -f "$INSTALL_DIR/.env.example" ]; then
   cp "$INSTALL_DIR/.env.example" "$INSTALL_DIR/.env"
   printf 'Created %s/.env from .env.example\n' "$INSTALL_DIR"

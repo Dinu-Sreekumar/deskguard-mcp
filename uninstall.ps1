@@ -2,6 +2,8 @@ $ErrorActionPreference = "Stop"
 
 $defaultLocal = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $HOME "AppData\Local" }
 $defaultRoaming = if ($env:APPDATA) { $env:APPDATA } else { Join-Path $HOME "AppData\Roaming" }
+$markerBase = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { $defaultRoaming }
+$markerFile = Join-Path (Join-Path $markerBase "deskguard") "install_dir"
 $installDir = if ($env:DESKGUARD_INSTALL_DIR) { $env:DESKGUARD_INSTALL_DIR } else { Join-Path $defaultLocal "deskguard-mcp" }
 $localUvDir = Join-Path $env:USERPROFILE ".local\bin"
 $localUv = Join-Path $localUvDir "uv.exe"
@@ -9,6 +11,7 @@ $localUvx = Join-Path $localUvDir "uvx.exe"
 
 $removed = [System.Collections.Generic.List[string]]::new()
 $kept = [System.Collections.Generic.List[string]]::new()
+$repoRemoved = $false
 
 function Find-Uv {
     $cmd = Get-Command uv -ErrorAction SilentlyContinue
@@ -40,6 +43,44 @@ function Prompt-ConfirmExact([string]$Expected) {
         return $null
     }
     return ($reply -ceq $Expected)
+}
+
+function Expand-UserPath([string]$Raw) {
+    $expanded = [Environment]::ExpandEnvironmentVariables($Raw.Trim())
+    if ($expanded -eq "~") { return $HOME }
+    if ($expanded -match '^~[/\\](.*)$') {
+        return (Join-Path $HOME $Matches[1])
+    }
+    return $expanded
+}
+
+function Resolve-ViaDevPy([string]$Dir) {
+    $devPy = Join-Path $Dir "scripts\dev.py"
+    if (Test-Path $devPy) {
+        $venvPy = Join-Path $Dir ".venv\Scripts\python.exe"
+        $pyCmd = $null
+        $pyArgs = @()
+        if (Test-Path $venvPy) {
+            $pyCmd = $venvPy
+        } elseif (Get-Command py -ErrorAction SilentlyContinue) {
+            $pyCmd = "py"
+            $pyArgs = @("-3")
+        } elseif (Get-Command python -ErrorAction SilentlyContinue) {
+            $pyCmd = "python"
+        }
+        if ($pyCmd) {
+            $prevPref = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            $out = & $pyCmd @pyArgs $devPy install-dir 2>$null
+            $code = $LASTEXITCODE
+            $ErrorActionPreference = $prevPref
+            if ($code -eq 0 -and $out) {
+                $val = ($out | Select-Object -Last 1).ToString().Trim()
+                if ($val) { return $val }
+            }
+        }
+    }
+    return $Dir
 }
 
 function Test-DeskGuardCheckout([string]$Dir) {
@@ -104,20 +145,58 @@ Write-Host "Each component will be asked individually (default: No)."
 Write-Host ""
 
 Write-Host "[1/4] DeskGuard-MCP installation"
-if (-not (Test-Path $installDir)) {
-    Write-Host "  Not found at $installDir (skipping)."
-} elseif (-not (Test-DeskGuardCheckout $installDir)) {
-    Write-Host "  WARNING: $installDir does not look like a DeskGuard-MCP checkout (missing scripts\dev.py or server\.venv). Refusing to delete."
-    $kept.Add("$installDir (unrecognized directory, refused to delete)")
+$targetDir = $null
+if ((Test-Path $installDir) -and (Test-DeskGuardCheckout $installDir)) {
+    $targetDir = $installDir
 } else {
-    $confirm = Prompt-YesNo "  Remove DeskGuard-MCP installation at $installDir? [y/N]"
+    Write-Host "  No DeskGuard-MCP installation found at $installDir."
+    if (Test-Path $markerFile) {
+        $recorded = (Get-Content -Path $markerFile -TotalCount 1 -ErrorAction SilentlyContinue)
+        if ($recorded) {
+            $recorded = $recorded.ToString().Trim()
+            if ($recorded -and (Test-Path $recorded) -and (Test-Path (Join-Path $recorded "scripts\dev.py"))) {
+                $resolvedDir = Resolve-ViaDevPy $recorded
+                if (Test-DeskGuardCheckout $resolvedDir) {
+                    $useRecorded = Prompt-YesNo "  Found a recorded installation at $resolvedDir (via install-dir). Use this path? [y/N]"
+                    if ($useRecorded -eq $true) {
+                        $targetDir = $resolvedDir
+                    }
+                }
+            }
+        }
+    }
+
+    if (-not $targetDir) {
+        $customInput = $null
+        try {
+            $customInput = Read-Host "  Enter custom DeskGuard-MCP path (or press Enter to skip)"
+        } catch {
+            $customInput = $null
+        }
+        if (-not [string]::IsNullOrWhiteSpace($customInput)) {
+            $customExpanded = Expand-UserPath $customInput
+            if (Test-DeskGuardCheckout $customExpanded) {
+                $targetDir = $customExpanded
+            } else {
+                Write-Host "  WARNING: $customExpanded does not look like a DeskGuard-MCP checkout (missing scripts\dev.py or server\.venv). Refusing to delete."
+                $kept.Add("$customExpanded (unrecognized directory, refused to delete)")
+            }
+        } else {
+            Write-Host "  Skipping Step 1."
+        }
+    }
+}
+
+if ($targetDir) {
+    $confirm = Prompt-YesNo "  Remove DeskGuard-MCP installation at $targetDir? [y/N]"
     if ($confirm -eq $true) {
-        Remove-Item -Recurse -Force $installDir
-        Write-Host "  Removed $installDir"
-        $removed.Add($installDir)
+        Remove-Item -Recurse -Force $targetDir
+        Write-Host "  Removed $targetDir"
+        $removed.Add($targetDir)
+        $repoRemoved = $true
     } else {
-        Write-Host "  Kept $installDir"
-        $kept.Add($installDir)
+        Write-Host "  Kept $targetDir"
+        $kept.Add($targetDir)
     }
 }
 
@@ -142,6 +221,11 @@ if ($dataCandidates.Count -eq 0) {
             $kept.Add($d)
         }
         Write-Host "  Kept DeskGuard local data/config directories."
+        if ($repoRemoved -and (Test-Path $markerFile)) {
+            Remove-Item -Force $markerFile
+            Write-Host "  Removed stale install_dir marker at $markerFile"
+            $removed.Add($markerFile)
+        }
     }
 }
 
