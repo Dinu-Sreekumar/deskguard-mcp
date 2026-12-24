@@ -99,6 +99,48 @@ resolve_via_dev_py() {
   printf '%s' "$dir"
 }
 
+has_gui_picker() {
+  if [ "$(uname -s 2>/dev/null || true)" = "Darwin" ] && command -v osascript >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    if command -v zenity >/dev/null 2>&1 || command -v kdialog >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+pick_folder_gui() {
+  local selected=""
+  if [ "$(uname -s 2>/dev/null || true)" = "Darwin" ]; then
+    if command -v osascript >/dev/null 2>&1; then
+      selected="$(osascript -e 'POSIX path of (choose folder with prompt "Select DeskGuard-MCP installation folder")' 2>/dev/null)" || return 1
+    else
+      return 1
+    fi
+  elif [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    if command -v zenity >/dev/null 2>&1; then
+      selected="$(zenity --file-selection --directory --title="Select DeskGuard-MCP installation folder" 2>/dev/null)" || return 1
+    elif command -v kdialog >/dev/null 2>&1; then
+      selected="$(kdialog --getexistingdirectory "$HOME" --title "Select DeskGuard-MCP installation folder" 2>/dev/null)" || return 1
+    else
+      return 1
+    fi
+  else
+    return 1
+  fi
+  selected="${selected%$'\r'}"
+  if [ "$selected" != "/" ]; then
+    selected="${selected%/}"
+  fi
+  if [ -z "$selected" ]; then
+    return 1
+  fi
+  printf '%s' "$selected"
+  return 0
+}
+
 find_uv() {
   if command -v uv >/dev/null 2>&1; then
     command -v uv
@@ -111,14 +153,56 @@ find_uv() {
   return 1
 }
 
-is_deskguard_checkout() {
+is_safe_path_guard() {
   local dir="$1"
   [ -n "$dir" ] || return 1
   [ "$dir" != "/" ] || return 1
   [ "$dir" != "$HOME" ] || return 1
+  return 0
+}
+
+is_deskguard_checkout() {
+  local dir="$1"
+  is_safe_path_guard "$dir" || return 1
   [ -f "$dir/scripts/dev.py" ] || return 1
   if [ -d "$dir/server/src/deskguard_server" ] || [ -d "$dir/.venv" ]; then
     return 0
+  fi
+  return 1
+}
+
+has_deskguard_remnant() {
+  local dir="$1"
+  local name=""
+  for name in scripts server agent shared dashboard .venv .demo; do
+    if [ -e "$dir/$name" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+is_partial_deskguard_install() {
+  local dir="$1"
+  local marker_match="${2:-0}"
+  is_safe_path_guard "$dir" || return 1
+  [ -d "$dir" ] || return 1
+  if [ "$marker_match" -eq 1 ]; then
+    return 0
+  fi
+  has_deskguard_remnant "$dir"
+}
+
+read_marker_dir() {
+  if [ -f "$MARKER_FILE" ]; then
+    local val=""
+    val="$(head -n 1 "$MARKER_FILE" | tr -d '\r')"
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    if [ -n "$val" ]; then
+      printf '%s' "$val"
+      return 0
+    fi
   fi
   return 1
 }
@@ -154,57 +238,147 @@ printf 'Each component will be asked individually (default: No).\n\n'
 
 printf '[1/4] DeskGuard-MCP installation\n'
 TARGET_DIR=""
+TARGET_IS_PARTIAL=0
+TARGET_HAS_DEV_PY=0
+RECORDED_DIR=""
+if RECORDED_DIR="$(read_marker_dir)"; then
+  :
+fi
+DEFAULT_MATCHES_MARKER=0
+if [ -n "$RECORDED_DIR" ] && [ "$RECORDED_DIR" = "$INSTALL_DIR" ]; then
+  DEFAULT_MATCHES_MARKER=1
+fi
+
 if [ -e "$INSTALL_DIR" ] && is_deskguard_checkout "$INSTALL_DIR"; then
   TARGET_DIR="$INSTALL_DIR"
+elif [ -d "$INSTALL_DIR" ] && is_partial_deskguard_install "$INSTALL_DIR" "$DEFAULT_MATCHES_MARKER"; then
+  printf '  WARNING: %s looks like an incomplete or damaged DeskGuard-MCP installation.\n' "$INSTALL_DIR"
+  TARGET_DIR="$INSTALL_DIR"
+  TARGET_IS_PARTIAL=1
+  if [ -f "$INSTALL_DIR/scripts/dev.py" ]; then
+    TARGET_HAS_DEV_PY=1
+  fi
 else
   printf '  No DeskGuard-MCP installation found at %s.\n' "$INSTALL_DIR"
-  if [ -f "$MARKER_FILE" ]; then
-    RECORDED_DIR="$(head -n 1 "$MARKER_FILE" | tr -d '\r')"
-    RECORDED_DIR="${RECORDED_DIR#"${RECORDED_DIR%%[![:space:]]*}"}"
-    RECORDED_DIR="${RECORDED_DIR%"${RECORDED_DIR##*[![:space:]]}"}"
-    if [ -n "$RECORDED_DIR" ] && [ -d "$RECORDED_DIR" ] && [ -f "$RECORDED_DIR/scripts/dev.py" ]; then
+  if [ -n "$RECORDED_DIR" ] && [ -d "$RECORDED_DIR" ]; then
+    RESOLVED_DIR="$RECORDED_DIR"
+    if [ -f "$RECORDED_DIR/scripts/dev.py" ]; then
       RESOLVED_DIR="$(resolve_via_dev_py "$RECORDED_DIR")"
-      if is_deskguard_checkout "$RESOLVED_DIR"; then
-        rc=0
-        prompt_yes_no "  Found a recorded installation at $RESOLVED_DIR (via install-dir). Use this path? [y/N]" || rc=$?
-        if [ "$rc" -eq 0 ]; then
-          TARGET_DIR="$RESOLVED_DIR"
+    fi
+    if is_deskguard_checkout "$RESOLVED_DIR"; then
+      rc=0
+      prompt_yes_no "  Found a recorded installation at $RESOLVED_DIR (via install-dir). Use this path? [y/N]" || rc=$?
+      if [ "$rc" -eq 0 ]; then
+        TARGET_DIR="$RESOLVED_DIR"
+      fi
+    elif is_partial_deskguard_install "$RESOLVED_DIR" 1; then
+      printf '  WARNING: Recorded path %s looks like an incomplete or damaged DeskGuard-MCP installation.\n' "$RESOLVED_DIR"
+      rc=0
+      prompt_yes_no "  Found a recorded installation at $RESOLVED_DIR (via install-dir). Use this path? [y/N]" || rc=$?
+      if [ "$rc" -eq 0 ]; then
+        TARGET_DIR="$RESOLVED_DIR"
+        TARGET_IS_PARTIAL=1
+        if [ -f "$RESOLVED_DIR/scripts/dev.py" ]; then
+          TARGET_HAS_DEV_PY=1
         fi
       fi
     fi
   fi
 
   if [ -z "$TARGET_DIR" ]; then
-    CUSTOM_INPUT=""
-    if CUSTOM_INPUT="$(prompt_text "  Enter custom DeskGuard-MCP path (or press Enter to skip):")"; then
-      CUSTOM_INPUT="${CUSTOM_INPUT#"${CUSTOM_INPUT%%[![:space:]]*}"}"
-      CUSTOM_INPUT="${CUSTOM_INPUT%"${CUSTOM_INPUT##*[![:space:]]}"}"
-      if [ -n "$CUSTOM_INPUT" ]; then
-        CUSTOM_EXPANDED="$(expand_user_path "$CUSTOM_INPUT")"
-        if is_deskguard_checkout "$CUSTOM_EXPANDED"; then
-          TARGET_DIR="$CUSTOM_EXPANDED"
+    GUI_HANDLED=0
+    if has_gui_picker; then
+      grc=0
+      prompt_yes_no "  Open a folder picker to select your DeskGuard-MCP installation? [y/N]" || grc=$?
+      if [ "$grc" -eq 0 ]; then
+        PICKED_DIR=""
+        if PICKED_DIR="$(pick_folder_gui)" && [ -n "$PICKED_DIR" ]; then
+          GUI_HANDLED=1
+          if is_deskguard_checkout "$PICKED_DIR"; then
+            TARGET_DIR="$PICKED_DIR"
+          elif is_partial_deskguard_install "$PICKED_DIR" 0; then
+            printf '  WARNING: %s looks like an incomplete or damaged DeskGuard-MCP installation.\n' "$PICKED_DIR"
+            TARGET_DIR="$PICKED_DIR"
+            TARGET_IS_PARTIAL=1
+            if [ -f "$PICKED_DIR/scripts/dev.py" ]; then
+              TARGET_HAS_DEV_PY=1
+            fi
+          else
+            printf '  WARNING: %s does not look like a DeskGuard-MCP checkout (missing scripts/dev.py or server/.venv). Refusing to delete.\n' "$PICKED_DIR"
+            add_kept "$PICKED_DIR (unrecognized directory, refused to delete)"
+          fi
         else
-          printf '  WARNING: %s does not look like a DeskGuard-MCP checkout (missing scripts/dev.py or server/.venv). Refusing to delete.\n' "$CUSTOM_EXPANDED"
-          add_kept "$CUSTOM_EXPANDED (unrecognized directory, refused to delete)"
+          printf '  Folder picker cancelled or unavailable; falling back to text prompt.\n'
         fi
-      else
-        printf '  Skipping Step 1.\n'
+      fi
+    fi
+
+    if [ -z "$TARGET_DIR" ] && [ "$GUI_HANDLED" -eq 0 ]; then
+      CUSTOM_INPUT=""
+      if CUSTOM_INPUT="$(prompt_text "  Enter custom DeskGuard-MCP path (or press Enter to skip):")"; then
+        CUSTOM_INPUT="${CUSTOM_INPUT#"${CUSTOM_INPUT%%[![:space:]]*}"}"
+        CUSTOM_INPUT="${CUSTOM_INPUT%"${CUSTOM_INPUT##*[![:space:]]}"}"
+        if [ -n "$CUSTOM_INPUT" ]; then
+          CUSTOM_EXPANDED="$(expand_user_path "$CUSTOM_INPUT")"
+          if is_deskguard_checkout "$CUSTOM_EXPANDED"; then
+            TARGET_DIR="$CUSTOM_EXPANDED"
+          elif is_partial_deskguard_install "$CUSTOM_EXPANDED" 0; then
+            printf '  WARNING: %s looks like an incomplete or damaged DeskGuard-MCP installation.\n' "$CUSTOM_EXPANDED"
+            TARGET_DIR="$CUSTOM_EXPANDED"
+            TARGET_IS_PARTIAL=1
+            if [ -f "$CUSTOM_EXPANDED/scripts/dev.py" ]; then
+              TARGET_HAS_DEV_PY=1
+            fi
+          else
+            printf '  WARNING: %s does not look like a DeskGuard-MCP checkout (missing scripts/dev.py or server/.venv). Refusing to delete.\n' "$CUSTOM_EXPANDED"
+            add_kept "$CUSTOM_EXPANDED (unrecognized directory, refused to delete)"
+          fi
+        else
+          printf '  Skipping Step 1.\n'
+        fi
       fi
     fi
   fi
 fi
 
 if [ -n "$TARGET_DIR" ]; then
-  rc=0
-  prompt_yes_no "  Remove DeskGuard-MCP installation at $TARGET_DIR? [y/N]" || rc=$?
-  if [ "$rc" -eq 0 ]; then
-    rm -rf "$TARGET_DIR"
-    printf '  Removed %s\n' "$TARGET_DIR"
-    add_removed "$TARGET_DIR"
-    REPO_REMOVED=1
+  if [ "$TARGET_IS_PARTIAL" -eq 1 ]; then
+    rc=0
+    prompt_yes_no "  Remove this incomplete DeskGuard-MCP directory anyway? [y/N]" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      DO_DELETE=1
+      if [ "$TARGET_HAS_DEV_PY" -eq 0 ]; then
+        printf '  WARNING: %s does not contain scripts/dev.py.\n' "$TARGET_DIR"
+        prc=0
+        prompt_confirm_exact "DELETE-PARTIAL" || prc=$?
+        if [ "$prc" -ne 0 ]; then
+          printf '  Confirmation mismatch; kept %s.\n' "$TARGET_DIR"
+          add_kept "$TARGET_DIR"
+          DO_DELETE=0
+        fi
+      fi
+      if [ "$DO_DELETE" -eq 1 ]; then
+        rm -rf "$TARGET_DIR"
+        printf '  Removed %s\n' "$TARGET_DIR"
+        add_removed "$TARGET_DIR"
+        REPO_REMOVED=1
+      fi
+    else
+      printf '  Kept %s\n' "$TARGET_DIR"
+      add_kept "$TARGET_DIR"
+    fi
   else
-    printf '  Kept %s\n' "$TARGET_DIR"
-    add_kept "$TARGET_DIR"
+    rc=0
+    prompt_yes_no "  Remove DeskGuard-MCP installation at $TARGET_DIR? [y/N]" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      rm -rf "$TARGET_DIR"
+      printf '  Removed %s\n' "$TARGET_DIR"
+      add_removed "$TARGET_DIR"
+      REPO_REMOVED=1
+    else
+      printf '  Kept %s\n' "$TARGET_DIR"
+      add_kept "$TARGET_DIR"
+    fi
   fi
 fi
 

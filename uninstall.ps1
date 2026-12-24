@@ -45,6 +45,27 @@ function Prompt-ConfirmExact([string]$Expected) {
     return ($reply -ceq $Expected)
 }
 
+function Pick-FolderGui {
+    $dialog = $null
+    try {
+        Add-Type -AssemblyName System.Windows.Forms
+        $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+        $dialog.Description = "Select DeskGuard-MCP installation folder"
+        $dialog.ShowNewFolderButton = $false
+        $result = $dialog.ShowDialog()
+        if ($result -eq [System.Windows.Forms.DialogResult]::OK -and -not [string]::IsNullOrWhiteSpace($dialog.SelectedPath)) {
+            return $dialog.SelectedPath
+        }
+        return $null
+    } catch {
+        return $null
+    } finally {
+        if ($null -ne $dialog) {
+            $dialog.Dispose()
+        }
+    }
+}
+
 function Expand-UserPath([string]$Raw) {
     $expanded = [Environment]::ExpandEnvironmentVariables($Raw.Trim())
     if ($expanded -eq "~") { return $HOME }
@@ -83,16 +104,49 @@ function Resolve-ViaDevPy([string]$Dir) {
     return $Dir
 }
 
-function Test-DeskGuardCheckout([string]$Dir) {
+function Test-SafePathGuard([string]$Dir) {
     if ([string]::IsNullOrWhiteSpace($Dir)) { return $false }
     $resolved = [System.IO.Path]::GetFullPath($Dir).TrimEnd('\')
     $root = [System.IO.Path]::GetPathRoot($resolved).TrimEnd('\')
     $homeNorm = [System.IO.Path]::GetFullPath($HOME).TrimEnd('\')
-    if ($resolved -eq $root -or $resolved -eq $homeNorm) { return $false }
+    $profNorm = if ($env:USERPROFILE) { [System.IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd('\') } else { "" }
+    if ($resolved -eq $root -or $resolved -eq $homeNorm -or ($profNorm -and $resolved -eq $profNorm)) {
+        return $false
+    }
+    return $true
+}
+
+function Test-DeskGuardCheckout([string]$Dir) {
+    if (-not (Test-SafePathGuard $Dir)) { return $false }
     if (-not (Test-Path (Join-Path $Dir "scripts\dev.py"))) { return $false }
     $hasServer = Test-Path (Join-Path $Dir "server\src\deskguard_server")
     $hasVenv = Test-Path (Join-Path $Dir ".venv")
     return ($hasServer -or $hasVenv)
+}
+
+function Test-DeskGuardRemnant([string]$Dir) {
+    foreach ($name in @("scripts", "server", "agent", "shared", "dashboard", ".venv", ".demo")) {
+        if (Test-Path (Join-Path $Dir $name)) { return $true }
+    }
+    return $false
+}
+
+function Test-PartialDeskGuardInstall([string]$Dir, [bool]$MarkerMatch = $false) {
+    if (-not (Test-SafePathGuard $Dir)) { return $false }
+    if (-not (Test-Path $Dir -PathType Container)) { return $false }
+    if ($MarkerMatch) { return $true }
+    return (Test-DeskGuardRemnant $Dir)
+}
+
+function Read-MarkerDir {
+    if (Test-Path $markerFile) {
+        $raw = Get-Content -Path $markerFile -TotalCount 1 -ErrorAction SilentlyContinue
+        if ($raw) {
+            $trimmed = $raw.ToString().Trim()
+            if ($trimmed) { return $trimmed }
+        }
+    }
+    return $null
 }
 
 function Test-UvManagedPy312([string]$UvBin) {
@@ -146,57 +200,128 @@ Write-Host ""
 
 Write-Host "[1/4] DeskGuard-MCP installation"
 $targetDir = $null
+$targetIsPartial = $false
+$targetHasDevPy = $false
+$recordedDir = Read-MarkerDir
+$defaultMatchesMarker = [bool]($recordedDir -and ($recordedDir -ieq $installDir))
+
 if ((Test-Path $installDir) -and (Test-DeskGuardCheckout $installDir)) {
     $targetDir = $installDir
+} elseif ((Test-Path $installDir -PathType Container) -and (Test-PartialDeskGuardInstall $installDir $defaultMatchesMarker)) {
+    Write-Host "  WARNING: $installDir looks like an incomplete or damaged DeskGuard-MCP installation."
+    $targetDir = $installDir
+    $targetIsPartial = $true
+    $targetHasDevPy = [bool](Test-Path (Join-Path $installDir "scripts\dev.py"))
 } else {
     Write-Host "  No DeskGuard-MCP installation found at $installDir."
-    if (Test-Path $markerFile) {
-        $recorded = (Get-Content -Path $markerFile -TotalCount 1 -ErrorAction SilentlyContinue)
-        if ($recorded) {
-            $recorded = $recorded.ToString().Trim()
-            if ($recorded -and (Test-Path $recorded) -and (Test-Path (Join-Path $recorded "scripts\dev.py"))) {
-                $resolvedDir = Resolve-ViaDevPy $recorded
-                if (Test-DeskGuardCheckout $resolvedDir) {
-                    $useRecorded = Prompt-YesNo "  Found a recorded installation at $resolvedDir (via install-dir). Use this path? [y/N]"
-                    if ($useRecorded -eq $true) {
-                        $targetDir = $resolvedDir
-                    }
-                }
+    if ($recordedDir -and (Test-Path $recordedDir -PathType Container)) {
+        $resolvedDir = $recordedDir
+        if (Test-Path (Join-Path $recordedDir "scripts\dev.py")) {
+            $resolvedDir = Resolve-ViaDevPy $recordedDir
+        }
+        if (Test-DeskGuardCheckout $resolvedDir) {
+            $useRecorded = Prompt-YesNo "  Found a recorded installation at $resolvedDir (via install-dir). Use this path? [y/N]"
+            if ($useRecorded -eq $true) {
+                $targetDir = $resolvedDir
+            }
+        } elseif (Test-PartialDeskGuardInstall $resolvedDir $true) {
+            Write-Host "  WARNING: Recorded path $resolvedDir looks like an incomplete or damaged DeskGuard-MCP installation."
+            $useRecorded = Prompt-YesNo "  Found a recorded installation at $resolvedDir (via install-dir). Use this path? [y/N]"
+            if ($useRecorded -eq $true) {
+                $targetDir = $resolvedDir
+                $targetIsPartial = $true
+                $targetHasDevPy = [bool](Test-Path (Join-Path $resolvedDir "scripts\dev.py"))
             }
         }
     }
 
     if (-not $targetDir) {
-        $customInput = $null
-        try {
-            $customInput = Read-Host "  Enter custom DeskGuard-MCP path (or press Enter to skip)"
-        } catch {
-            $customInput = $null
-        }
-        if (-not [string]::IsNullOrWhiteSpace($customInput)) {
-            $customExpanded = Expand-UserPath $customInput
-            if (Test-DeskGuardCheckout $customExpanded) {
-                $targetDir = $customExpanded
-            } else {
-                Write-Host "  WARNING: $customExpanded does not look like a DeskGuard-MCP checkout (missing scripts\dev.py or server\.venv). Refusing to delete."
-                $kept.Add("$customExpanded (unrecognized directory, refused to delete)")
+        $guiHandled = $false
+        if ([Environment]::UserInteractive) {
+            $openGui = Prompt-YesNo "  Open a folder picker to select your DeskGuard-MCP installation? [y/N]"
+            if ($openGui -eq $true) {
+                $picked = Pick-FolderGui
+                if ($picked) {
+                    $guiHandled = $true
+                    if (Test-DeskGuardCheckout $picked) {
+                        $targetDir = $picked
+                    } elseif (Test-PartialDeskGuardInstall $picked $false) {
+                        Write-Host "  WARNING: $picked looks like an incomplete or damaged DeskGuard-MCP installation."
+                        $targetDir = $picked
+                        $targetIsPartial = $true
+                        $targetHasDevPy = [bool](Test-Path (Join-Path $picked "scripts\dev.py"))
+                    } else {
+                        Write-Host "  WARNING: $picked does not look like a DeskGuard-MCP checkout (missing scripts\dev.py or server\.venv). Refusing to delete."
+                        $kept.Add("$picked (unrecognized directory, refused to delete)")
+                    }
+                } else {
+                    Write-Host "  Folder picker cancelled or unavailable; falling back to text prompt."
+                }
             }
-        } else {
-            Write-Host "  Skipping Step 1."
+        }
+
+        if (-not $targetDir -and -not $guiHandled) {
+            $customInput = $null
+            try {
+                $customInput = Read-Host "  Enter custom DeskGuard-MCP path (or press Enter to skip)"
+            } catch {
+                $customInput = $null
+            }
+            if (-not [string]::IsNullOrWhiteSpace($customInput)) {
+                $customExpanded = Expand-UserPath $customInput
+                if (Test-DeskGuardCheckout $customExpanded) {
+                    $targetDir = $customExpanded
+                } elseif (Test-PartialDeskGuardInstall $customExpanded $false) {
+                    Write-Host "  WARNING: $customExpanded looks like an incomplete or damaged DeskGuard-MCP installation."
+                    $targetDir = $customExpanded
+                    $targetIsPartial = $true
+                    $targetHasDevPy = [bool](Test-Path (Join-Path $customExpanded "scripts\dev.py"))
+                } else {
+                    Write-Host "  WARNING: $customExpanded does not look like a DeskGuard-MCP checkout (missing scripts\dev.py or server\.venv). Refusing to delete."
+                    $kept.Add("$customExpanded (unrecognized directory, refused to delete)")
+                }
+            } else {
+                Write-Host "  Skipping Step 1."
+            }
         }
     }
 }
 
 if ($targetDir) {
-    $confirm = Prompt-YesNo "  Remove DeskGuard-MCP installation at $targetDir? [y/N]"
-    if ($confirm -eq $true) {
-        Remove-Item -Recurse -Force $targetDir
-        Write-Host "  Removed $targetDir"
-        $removed.Add($targetDir)
-        $repoRemoved = $true
+    if ($targetIsPartial) {
+        $confirm = Prompt-YesNo "  Remove this incomplete DeskGuard-MCP directory anyway? [y/N]"
+        if ($confirm -eq $true) {
+            $doDelete = $true
+            if (-not $targetHasDevPy) {
+                Write-Host "  WARNING: $targetDir does not contain scripts\dev.py."
+                $exact = Prompt-ConfirmExact "DELETE-PARTIAL"
+                if ($exact -ne $true) {
+                    Write-Host "  Confirmation mismatch; kept $targetDir."
+                    $kept.Add($targetDir)
+                    $doDelete = $false
+                }
+            }
+            if ($doDelete) {
+                Remove-Item -Recurse -Force $targetDir
+                Write-Host "  Removed $targetDir"
+                $removed.Add($targetDir)
+                $repoRemoved = $true
+            }
+        } else {
+            Write-Host "  Kept $targetDir"
+            $kept.Add($targetDir)
+        }
     } else {
-        Write-Host "  Kept $targetDir"
-        $kept.Add($targetDir)
+        $confirm = Prompt-YesNo "  Remove DeskGuard-MCP installation at $targetDir? [y/N]"
+        if ($confirm -eq $true) {
+            Remove-Item -Recurse -Force $targetDir
+            Write-Host "  Removed $targetDir"
+            $removed.Add($targetDir)
+            $repoRemoved = $true
+        } else {
+            Write-Host "  Kept $targetDir"
+            $kept.Add($targetDir)
+        }
     }
 }
 
