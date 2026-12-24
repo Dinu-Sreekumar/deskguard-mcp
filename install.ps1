@@ -1,12 +1,54 @@
+param(
+    [switch]$Repair
+)
+
 $ErrorActionPreference = "Stop"
 
 $defaultBase = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $HOME "AppData\Local" }
-$installDir = if ($env:DESKGUARD_INSTALL_DIR) { $env:DESKGUARD_INSTALL_DIR } else { Join-Path $defaultBase "deskguard-mcp" }
+$defaultInstallDir = Join-Path $defaultBase "deskguard-mcp"
+$installDirOverride = $env:DESKGUARD_INSTALL_DIR
+$installDir = if ($installDirOverride) { $installDirOverride } else { $defaultInstallDir }
 $repoUrl = if ($env:DESKGUARD_REPO_URL) { $env:DESKGUARD_REPO_URL } else { "https://github.com/Dinu-Sreekumar/deskguard-mcp.git" }
+$markerBase = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } elseif ($env:APPDATA) { $env:APPDATA } else { Join-Path $HOME "AppData\Roaming" }
+$markerDir = Join-Path $markerBase "deskguard"
+$markerFile = Join-Path $markerDir "install_dir"
 
 function Fail([string]$Message) {
     Write-Error $Message
     exit 1
+}
+
+function Read-MarkerDir {
+    if (Test-Path $markerFile) {
+        $raw = Get-Content -Path $markerFile -TotalCount 1 -ErrorAction SilentlyContinue
+        if ($raw) {
+            $trimmed = $raw.ToString().Trim()
+            if ($trimmed) { return $trimmed }
+        }
+    }
+    return $null
+}
+
+function Test-GitRepoIntact([string]$Dir) {
+    if (-not (Test-Path (Join-Path $Dir ".git"))) { return $false }
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $null = git -C $Dir rev-parse --is-inside-work-tree 2>$null
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $prevPref
+    return ($code -eq 0)
+}
+
+function Test-VenvHealthy([string]$VenvDir) {
+    $vPy = Join-Path $VenvDir "Scripts\python.exe"
+    $vPip = Join-Path $VenvDir "Scripts\pip.exe"
+    if (-not (Test-Path $vPy) -or -not (Test-Path $vPip)) { return $false }
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $null = & $vPy -c "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)" 2>$null
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $prevPref
+    return ($code -eq 0)
 }
 
 function Find-Uv {
@@ -32,6 +74,14 @@ function Prompt-YesNo([string]$PromptText) {
 
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
     Fail "git is required but not found. Install it with: winget install --id Git.Git -e"
+}
+
+if ($Repair -and [string]::IsNullOrWhiteSpace($installDirOverride)) {
+    if (-not (Test-Path $defaultInstallDir)) {
+        $recorded = Read-MarkerDir
+        if ($recorded) { $installDir = $recorded }
+    }
+    Write-Host "Repair mode: targeting $installDir"
 }
 
 $pyCmd = $null
@@ -119,10 +169,59 @@ if (-not $pyCmd) {
 }
 
 if (Test-Path $installDir) {
-    if (Test-Path (Join-Path $installDir ".git")) {
-        Write-Host "Updating existing DeskGuard-MCP repository at $installDir..."
-        git -C $installDir pull --ff-only
-        if ($LASTEXITCODE -ne 0) { Fail "git pull failed with exit code $LASTEXITCODE." }
+    if (Test-GitRepoIntact $installDir) {
+        if ($Repair) {
+            Write-Host "Repairing DeskGuard-MCP checkout at $installDir..."
+            git -C $installDir checkout -- .
+            if ($LASTEXITCODE -ne 0) { Fail "git checkout failed with exit code $LASTEXITCODE." }
+            $statusOut = git -C $installDir status --porcelain
+            if ([string]::IsNullOrWhiteSpace(($statusOut -join ""))) {
+                git -C $installDir pull --ff-only
+                if ($LASTEXITCODE -ne 0) { Fail "git pull failed with exit code $LASTEXITCODE." }
+            } else {
+                Write-Host "WARNING: Uncommitted edits detected in $installDir; skipping git pull --ff-only."
+            }
+        } else {
+            Write-Host "Updating existing DeskGuard-MCP repository at $installDir..."
+            git -C $installDir pull --ff-only
+            if ($LASTEXITCODE -ne 0) { Fail "git pull failed with exit code $LASTEXITCODE." }
+        }
+    } elseif ($Repair) {
+        $resolved = [System.IO.Path]::GetFullPath($installDir).TrimEnd('\')
+        $root = [System.IO.Path]::GetPathRoot($resolved).TrimEnd('\')
+        $homeNorm = [System.IO.Path]::GetFullPath($HOME).TrimEnd('\')
+        $profNorm = if ($env:USERPROFILE) { [System.IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd('\') } else { "" }
+        if ($resolved -eq $root -or $resolved -eq $homeNorm -or ($profNorm -and $resolved -eq $profNorm)) {
+            Fail "Refusing to re-clone into unsafe path: $installDir"
+        }
+        Write-Host "WARNING: .git metadata in $installDir is missing or corrupted."
+        $confirm = Prompt-YesNo "Re-clone DeskGuard-MCP cleanly into $installDir (preserving .env)? [y/N]"
+        if ($null -eq $confirm) {
+            Write-Host "No interactive terminal detected. Aborted without modifying $installDir."
+            exit 0
+        }
+        if (-not $confirm) {
+            Write-Host "Aborted without modifying $installDir."
+            exit 0
+        }
+        $envFilePath = Join-Path $installDir ".env"
+        $envBackup = $null
+        if (Test-Path $envFilePath) {
+            $envBackup = [System.IO.Path]::GetTempFileName()
+            Copy-Item -Path $envFilePath -Destination $envBackup -Force
+        }
+        Remove-Item -Recurse -Force $installDir
+        $parentDir = Split-Path -Parent $installDir
+        if ($parentDir -and -not (Test-Path $parentDir)) {
+            New-Item -ItemType Directory -Force -Path $parentDir | Out-Null
+        }
+        git clone $repoUrl $installDir
+        if ($LASTEXITCODE -ne 0) { Fail "git clone failed with exit code $LASTEXITCODE." }
+        if ($envBackup -and (Test-Path $envBackup)) {
+            Copy-Item -Path $envBackup -Destination $envFilePath -Force
+            Remove-Item -Force $envBackup
+            Write-Host "Restored preserved .env file."
+        }
     } else {
         Fail "$installDir already exists and is not a git repository. Set `$env:DESKGUARD_INSTALL_DIR to an empty path and re-run."
     }
@@ -136,8 +235,15 @@ if (Test-Path $installDir) {
     if ($LASTEXITCODE -ne 0) { Fail "git clone failed with exit code $LASTEXITCODE." }
 }
 
+$venvDir = Join-Path $installDir ".venv"
+if ($Repair -and (Test-Path $venvDir)) {
+    if (-not (Test-VenvHealthy $venvDir)) {
+        Write-Host "Virtual environment at $venvDir is missing components or broken; rebuilding..."
+        Remove-Item -Recurse -Force $venvDir
+    }
+}
+
 if ($useUvVenv) {
-    $venvDir = Join-Path $installDir ".venv"
     if (-not (Test-Path $venvDir)) {
         Write-Host "Creating Python 3.12 virtual environment with uv..."
         & $uvBin venv --python 3.12 --seed $venvDir
@@ -153,8 +259,6 @@ Write-Host "Installing dependencies with $pyCmd $($pyArgs -join ' ') ($pyVersion
 & $pyCmd @pyArgs $devScript install
 if ($LASTEXITCODE -ne 0) { Fail "Installation failed with exit code $LASTEXITCODE." }
 
-$markerBase = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } elseif ($env:APPDATA) { $env:APPDATA } else { Join-Path $HOME "AppData\Roaming" }
-$markerDir = Join-Path $markerBase "deskguard"
 if (-not (Test-Path $markerDir)) {
     New-Item -ItemType Directory -Force -Path $markerDir | Out-Null
 }
@@ -168,7 +272,6 @@ if ($resolvedCode -eq 0 -and $resolvedOut) {
 } else {
     $resolvedInstallDir = $installDir
 }
-$markerFile = Join-Path $markerDir "install_dir"
 Set-Content -Path $markerFile -Value $resolvedInstallDir -Encoding UTF8 -NoNewline
 
 $envFile = Join-Path $installDir ".env"

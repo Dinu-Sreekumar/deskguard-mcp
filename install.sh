@@ -1,12 +1,59 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-INSTALL_DIR="${DESKGUARD_INSTALL_DIR:-$HOME/.local/share/deskguard-mcp}"
+DEFAULT_INSTALL_DIR="$HOME/.local/share/deskguard-mcp"
+INSTALL_DIR_OVERRIDE="${DESKGUARD_INSTALL_DIR:-}"
+INSTALL_DIR="${INSTALL_DIR_OVERRIDE:-$DEFAULT_INSTALL_DIR}"
 REPO_URL="${DESKGUARD_REPO_URL:-https://github.com/Dinu-Sreekumar/deskguard-mcp.git}"
+MARKER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/deskguard"
+MARKER_FILE="$MARKER_DIR/install_dir"
+REPAIR_MODE=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --repair) REPAIR_MODE=1 ;;
+    -h|--help)
+      printf 'Usage: %s [--repair]\n' "$0"
+      exit 0
+      ;;
+    *)
+      printf 'ERROR: Unknown option: %s\n' "$arg" >&2
+      printf 'Usage: %s [--repair]\n' "$0" >&2
+      exit 2
+      ;;
+  esac
+done
 
 fail() {
   printf 'ERROR: %s\n' "$1" >&2
   exit 1
+}
+
+read_marker_dir() {
+  if [ -f "$MARKER_FILE" ]; then
+    local val=""
+    val="$(head -n 1 "$MARKER_FILE" | tr -d '\r')"
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    if [ -n "$val" ]; then
+      printf '%s' "$val"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+is_git_repo_intact() {
+  local dir="$1"
+  [ -d "$dir/.git" ] || return 1
+  git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1
+}
+
+is_venv_healthy() {
+  local venv_dir="$1"
+  [ -x "$venv_dir/bin/python" ] || return 1
+  [ -x "$venv_dir/bin/pip" ] || return 1
+  "$venv_dir/bin/python" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' >/dev/null 2>&1
 }
 
 prompt_yes_no() {
@@ -39,6 +86,15 @@ find_uv() {
 
 if ! command -v git >/dev/null 2>&1; then
   fail "git is required but not found. Install git (e.g. apt install git, dnf install git, or brew install git) and re-run."
+fi
+
+if [ "$REPAIR_MODE" -eq 1 ] && [ -z "$INSTALL_DIR_OVERRIDE" ]; then
+  if [ ! -e "$DEFAULT_INSTALL_DIR" ]; then
+    if RECORDED_DIR="$(read_marker_dir)"; then
+      INSTALL_DIR="$RECORDED_DIR"
+    fi
+  fi
+  printf 'Repair mode: targeting %s\n' "$INSTALL_DIR"
 fi
 
 USE_UV_VENV=0
@@ -103,9 +159,46 @@ if [ -z "$PY_EXE" ]; then
 fi
 
 if [ -e "$INSTALL_DIR" ]; then
-  if [ -d "$INSTALL_DIR/.git" ]; then
-    printf 'Updating existing DeskGuard-MCP repository at %s...\n' "$INSTALL_DIR"
-    git -C "$INSTALL_DIR" pull --ff-only
+  if is_git_repo_intact "$INSTALL_DIR"; then
+    if [ "$REPAIR_MODE" -eq 1 ]; then
+      printf 'Repairing DeskGuard-MCP checkout at %s...\n' "$INSTALL_DIR"
+      git -C "$INSTALL_DIR" checkout -- .
+      if [ -z "$(git -C "$INSTALL_DIR" status --porcelain)" ]; then
+        git -C "$INSTALL_DIR" pull --ff-only
+      else
+        printf 'WARNING: Uncommitted edits detected in %s; skipping git pull --ff-only.\n' "$INSTALL_DIR"
+      fi
+    else
+      printf 'Updating existing DeskGuard-MCP repository at %s...\n' "$INSTALL_DIR"
+      git -C "$INSTALL_DIR" pull --ff-only
+    fi
+  elif [ "$REPAIR_MODE" -eq 1 ]; then
+    if [ "$INSTALL_DIR" = "/" ] || [ "$INSTALL_DIR" = "$HOME" ]; then
+      fail "Refusing to re-clone into unsafe path: $INSTALL_DIR"
+    fi
+    printf 'WARNING: .git metadata in %s is missing or corrupted.\n' "$INSTALL_DIR"
+    rrc=0
+    prompt_yes_no "Re-clone DeskGuard-MCP cleanly into $INSTALL_DIR (preserving .env)? [y/N]" || rrc=$?
+    if [ "$rrc" -eq 2 ]; then
+      printf 'No interactive terminal detected. Aborted without modifying %s.\n' "$INSTALL_DIR"
+      exit 0
+    elif [ "$rrc" -ne 0 ]; then
+      printf 'Aborted without modifying %s.\n' "$INSTALL_DIR"
+      exit 0
+    fi
+    ENV_BACKUP=""
+    if [ -f "$INSTALL_DIR/.env" ]; then
+      ENV_BACKUP="$(mktemp)"
+      cp "$INSTALL_DIR/.env" "$ENV_BACKUP"
+    fi
+    rm -rf "$INSTALL_DIR"
+    mkdir -p "$(dirname "$INSTALL_DIR")"
+    git clone "$REPO_URL" "$INSTALL_DIR"
+    if [ -n "$ENV_BACKUP" ] && [ -f "$ENV_BACKUP" ]; then
+      cp "$ENV_BACKUP" "$INSTALL_DIR/.env"
+      rm -f "$ENV_BACKUP"
+      printf 'Restored preserved .env file.\n'
+    fi
   else
     fail "$INSTALL_DIR already exists and is not a git repository. Set DESKGUARD_INSTALL_DIR to an empty path and re-run."
   fi
@@ -113,6 +206,13 @@ else
   printf 'Cloning DeskGuard-MCP into %s...\n' "$INSTALL_DIR"
   mkdir -p "$(dirname "$INSTALL_DIR")"
   git clone "$REPO_URL" "$INSTALL_DIR"
+fi
+
+if [ "$REPAIR_MODE" -eq 1 ] && [ -d "$INSTALL_DIR/.venv" ]; then
+  if ! is_venv_healthy "$INSTALL_DIR/.venv"; then
+    printf 'Virtual environment at %s/.venv is missing components or broken; rebuilding...\n' "$INSTALL_DIR"
+    rm -rf "$INSTALL_DIR/.venv"
+  fi
 fi
 
 if [ "$USE_UV_VENV" -eq 1 ]; then
@@ -126,8 +226,6 @@ fi
 printf 'Installing dependencies (no sudo required)...\n'
 "$PY_EXE" "$INSTALL_DIR/scripts/dev.py" install
 
-MARKER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/deskguard"
-MARKER_FILE="$MARKER_DIR/install_dir"
 mkdir -p "$MARKER_DIR"
 chmod 700 "$MARKER_DIR" 2>/dev/null || true
 RESOLVED_INSTALL_DIR="$("$PY_EXE" "$INSTALL_DIR/scripts/dev.py" install-dir 2>/dev/null || printf '%s' "$INSTALL_DIR")"
