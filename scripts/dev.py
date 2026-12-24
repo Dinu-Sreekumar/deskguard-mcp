@@ -620,10 +620,105 @@ def cmd_model(args: list[str]) -> int:
         return 130
 
 
+def _config_dir() -> Path:
+    raw = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    if raw:
+        return Path(raw).expanduser() / "deskguard"
+    if os.name == "nt":
+        win_raw = os.environ.get("APPDATA", "").strip()
+        if win_raw:
+            return Path(win_raw).expanduser() / "deskguard"
+        return Path.home() / "AppData/Roaming" / "deskguard"
+    return Path.home() / ".config" / "deskguard"
+
+
+def _resolve_mcp_bearer_token() -> tuple[str | None, Path]:
+    env_tok = os.environ.get("DESKGUARD_BEARER_TOKEN", "").strip()
+    if env_tok:
+        return env_tok, _config_dir() / "token"
+
+    seen: set[Path] = set()
+    for candidate in (Path.cwd() / ".env", ROOT / ".env"):
+        resolved = candidate.resolve()
+        if resolved in seen or not resolved.is_file():
+            continue
+        seen.add(resolved)
+        dotenv_tok = _read_env_map(resolved).get("DESKGUARD_BEARER_TOKEN", "").strip()
+        if dotenv_tok:
+            return dotenv_tok, _config_dir() / "token"
+
+    token_file = _config_dir() / "token"
+    if token_file.is_file():
+        try:
+            file_tok = token_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            file_tok = ""
+        if file_tok:
+            return file_tok, token_file
+
+    return None, token_file
+
+
+def cmd_mcp_config(args: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="scripts/dev.py mcp-config",
+        description=(
+            "Print ready-to-use MCP registration config for Claude Code or JSON-based "
+            "harnesses (Cursor, Cline, Roo Code, Antigravity) using the local bearer token."
+        ),
+    )
+    parser.add_argument(
+        "--client",
+        choices=("claude", "json"),
+        default="claude",
+        help="Output format: 'claude' for `claude mcp add`, or 'json' for mcpServers snippet (default: claude).",
+    )
+    parser.add_argument(
+        "--url",
+        default="http://127.0.0.1:8800/mcp",
+        help="MCP HTTP endpoint URL (default: http://127.0.0.1:8800/mcp).",
+    )
+    parsed = parser.parse_args(args)
+
+    url = parsed.url.strip()
+    split = urllib.parse.urlsplit(url)
+    if split.scheme not in {"http", "https"} or not split.netloc:
+        print(f"Error: invalid --url '{url}'. Expected an http:// or https:// URL.", file=sys.stderr)
+        return 2
+
+    token, token_file = _resolve_mcp_bearer_token()
+    if not token:
+        print(
+            f"Warning: bearer token not found (checked DESKGUARD_BEARER_TOKEN and {token_file}). "
+            "Run 'scripts/dev.py serve' once first to generate it, then re-run 'scripts/dev.py mcp-config'.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if parsed.client == "claude":
+        print(f'claude mcp add --transport http deskguard {url} --header "Authorization: Bearer {token}"')
+        return 0
+
+    payload = {
+        "mcpServers": {
+            "deskguard-mcp": {
+                "type": "http",
+                "url": url,
+                "headers": {
+                    "Authorization": f"Bearer {token}",
+                },
+            }
+        }
+    }
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
 COMMANDS = {
     "install": cmd_install,
     "install-dir": cmd_install_dir,
     "model": cmd_model,
+    "mcp-config": cmd_mcp_config,
     "demo": cmd_demo,
     "serve": cmd_serve,
     "doctor": cmd_doctor,
