@@ -91,6 +91,7 @@ def test_doctor_warns_and_exits_zero_when_optional_deps_missing(
     assert "Dashboard:" in out
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits and chmod 600 hint only")
 def test_doctor_checks_token_permissions_and_port_in_use(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -206,6 +207,35 @@ def test_doctor_fails_on_insecure_non_loopback_bind(
     assert "Refusing non-loopback bind" in out
 
 
+def test_doctor_windows_hints_avoid_chmod_and_bwrap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cfg_dir = tmp_path / "cfg" / "deskguard"
+    cfg_dir.mkdir(parents=True)
+    token_file = cfg_dir / "token"
+    token_file.write_text("dgmc_test_token\n", encoding="utf-8")
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.delenv("DESKGUARD_BEARER_TOKEN", raising=False)
+    monkeypatch.setenv("DESKGUARD_LLM_PROVIDER", "mock")
+
+    fake_sandbox = mock.Mock(backend="unavailable", probe_error="bwrap: unavailable on Windows")
+    with (
+        mock.patch("deskguard_agent.cli._is_windows", return_value=True),
+        mock.patch("deskguard_agent.cli.SandboxRunner", return_value=fake_sandbox),
+        mock.patch("deskguard_agent.cli._check_port_available", return_value=(True, "")),
+    ):
+        code = _cmd_doctor(argparse.Namespace())
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "chmod 600" not in out
+    assert "Podman Desktop" in out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits only")
 def test_token_rotate_atomic_0600_and_print_flag(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

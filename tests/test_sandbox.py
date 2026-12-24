@@ -110,3 +110,23 @@ class TestSandbox(unittest.TestCase):
         self.assertTrue(exceeded_err)
         self.assertLessEqual(len(err_out), 1024)
         self.assertNotEqual(rc_err, 0)
+
+    def test_windows_skips_bwrap_and_avoids_unix_podman_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings = load_settings(
+                telemetry_db_path=root / "telemetry.db",
+                state_db_path=root / "state.db",
+                sandbox_backend="auto",
+            )
+            with (
+                mock.patch("deskguard_server.sandbox.os.name", "nt"),
+                mock.patch("deskguard_server.sandbox.shutil.which", return_value=None),
+                mock.patch("deskguard_server.sandbox._probe_bwrap") as mock_bwrap,
+            ):
+                cmd = build_podman_command("docker.io/library/python:3.12-slim")
+                self.assertEqual(cmd[0], "podman")
+                self.assertNotEqual(cmd[0], "/usr/bin/podman")
+                runner = SandboxRunner(settings)
+                mock_bwrap.assert_not_called()
+                self.assertEqual(runner.backend, "unavailable")

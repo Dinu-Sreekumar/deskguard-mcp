@@ -10,7 +10,16 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from shared.config import config_dir, data_dir, is_loopback_host, load_settings, state_dir
+import pytest
+
+from shared.config import (
+    config_dir,
+    data_dir,
+    is_loopback_host,
+    load_settings,
+    restrict_file_permissions,
+    state_dir,
+)
 from shared.db import AuditStore, init_state_db, init_telemetry_db
 from shared.sanitize import sanitize_text, wrap_untrusted
 from shared.schemas import ErrorEnvelope, EvidenceEnvelope, MRTRChallenge, MRTRChallengeData
@@ -18,17 +27,67 @@ from shared.schemas import ErrorEnvelope, EvidenceEnvelope, MRTRChallenge, MRTRC
 
 class TestSharedAndDB(unittest.TestCase):
     def test_xdg_resolution(self) -> None:
-        with mock.patch.dict(
-            os.environ,
-            {
-                "XDG_DATA_HOME": "/tmp/x_data",
-                "XDG_CONFIG_HOME": "/tmp/x_cfg",
-                "XDG_STATE_HOME": "/tmp/x_state",
-            },
-        ):
-            self.assertEqual(data_dir(), Path("/tmp/x_data/deskguard"))
-            self.assertEqual(config_dir(), Path("/tmp/x_cfg/deskguard"))
-            self.assertEqual(state_dir(), Path("/tmp/x_state/deskguard"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "XDG_DATA_HOME": str(root / "x_data"),
+                    "XDG_CONFIG_HOME": str(root / "x_cfg"),
+                    "XDG_STATE_HOME": str(root / "x_state"),
+                },
+            ):
+                self.assertEqual(data_dir(), root / "x_data" / "deskguard")
+                self.assertEqual(config_dir(), root / "x_cfg" / "deskguard")
+                self.assertEqual(state_dir(), root / "x_state" / "deskguard")
+
+    def test_windows_default_paths_when_xdg_unset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            local_app = root / "Local"
+            roaming_app = root / "Roaming"
+            clean_env = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in {"XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"}
+            }
+            clean_env["LOCALAPPDATA"] = str(local_app)
+            clean_env["APPDATA"] = str(roaming_app)
+            with (
+                mock.patch("shared.config._is_windows", return_value=True),
+                mock.patch("shared.devdesk_client._is_windows", return_value=True),
+                mock.patch.dict(os.environ, clean_env, clear=True),
+            ):
+                self.assertEqual(data_dir(), local_app / "deskguard")
+                self.assertEqual(state_dir(), local_app / "deskguard")
+                self.assertEqual(config_dir(), roaming_app / "deskguard")
+                from shared.devdesk_client import devdesk_workpulse_db_path
+
+                self.assertEqual(devdesk_workpulse_db_path(), local_app / "devdesk" / "workpulse.db")
+
+    def test_restrict_file_permissions_windows_uses_icacls_softly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "secret.txt"
+            target.write_text("x", encoding="utf-8")
+            with (
+                mock.patch("shared.config._is_windows", return_value=True),
+                mock.patch("shared.config.shutil.which", return_value="C:\\Windows\\System32\\icacls.exe"),
+                mock.patch("shared.config.subprocess.run") as mock_run,
+                mock.patch.dict(os.environ, {"USERNAME": "analyst", "USERDOMAIN": "WORK"}),
+            ):
+                restrict_file_permissions(target)
+                self.assertTrue(mock_run.called)
+                args, kwargs = mock_run.call_args
+                self.assertEqual(args[0][0], "C:\\Windows\\System32\\icacls.exe")
+                self.assertEqual(args[0][1], str(target))
+                self.assertIn("/inheritance:r", args[0])
+                self.assertIn("WORK\\analyst:F", args[0])
+                self.assertFalse(kwargs.get("shell", True))
+            with (
+                mock.patch("shared.config._is_windows", return_value=True),
+                mock.patch("shared.config.shutil.which", return_value=None),
+            ):
+                restrict_file_permissions(target)
 
     def test_non_loopback_guard(self) -> None:
         self.assertTrue(is_loopback_host("127.0.0.1"))
@@ -192,6 +251,18 @@ class TestSharedAndDB(unittest.TestCase):
             self.assertEqual(len(bridge_rows), 1)
             self.assertEqual(bridge_rows[0]["id"], "s1")
 
+    def test_sqlite_ro_uri_uses_as_uri(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sdb = Path(tmp) / "dir with spaces #1" / "state.db"
+            store = AuditStore(sdb)
+            expected_uri = f"{sdb.resolve().as_uri()}?mode=ro"
+            with mock.patch("shared.db.sqlite3.connect", wraps=sqlite3.connect) as mock_connect:
+                conn = store._connect(read_only=True)
+                conn.close()
+                mock_connect.assert_called_once()
+                self.assertEqual(mock_connect.call_args.args[0], expected_uri)
+                self.assertTrue(mock_connect.call_args.kwargs.get("uri"))
+
     def test_schema_roundtrip(self) -> None:
         ev = EvidenceEnvelope(
             evidence_id="ev_20261221_abcd1234",
@@ -218,7 +289,6 @@ class TestSharedAndDB(unittest.TestCase):
 
     def test_audit_verify_fails_closed_on_missing_db_and_diverged_jsonl(self) -> None:
         import argparse
-        import stat
         from deskguard_agent.cli import _cmd_audit_verify
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -254,9 +324,7 @@ class TestSharedAndDB(unittest.TestCase):
                 actor="agent:action",
                 decision="CHALLENGED",
             )
-            self.assertEqual(stat.S_IMODE(tdb.stat().st_mode), 0o600)
-            self.assertEqual(stat.S_IMODE(sdb.stat().st_mode), 0o600)
-            self.assertEqual(stat.S_IMODE(jsonl.stat().st_mode), 0o600)
+            self.assertNotIn(b"\r\n", jsonl.read_bytes())
             self.assertTrue(store.verify_chain(read_only=True).valid)
 
             first_line = jsonl.read_text(encoding="utf-8").splitlines()[0]
@@ -269,3 +337,49 @@ class TestSharedAndDB(unittest.TestCase):
             miss_jsonl_res = store.verify_chain(read_only=True)
             self.assertFalse(miss_jsonl_res.valid)
             self.assertIn("missing", miss_jsonl_res.reason)
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits only")
+    def test_db_and_jsonl_permissions_0600_posix(self) -> None:
+        import stat
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tdb = root / "telemetry.db"
+            sdb = root / "state.db"
+            jsonl = root / "audit.jsonl"
+            init_telemetry_db(tdb)
+            store = AuditStore(sdb, jsonl)
+            store.append(
+                incident_id="inc_perm",
+                tool_name="sql_query",
+                actor="agent:triage",
+                decision="ALLOWED",
+            )
+            self.assertEqual(stat.S_IMODE(tdb.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(sdb.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(jsonl.stat().st_mode), 0o600)
+
+    def test_actions_live_exec_refused_on_windows(self) -> None:
+        from deskguard_server.actions import ActionGate
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sdb = Path(tmp) / "state.db"
+            store = AuditStore(sdb)
+            cfg = load_settings(state_db_path=sdb, allow_exec=True)
+            gate = ActionGate(cfg, store)
+            challenge = gate.propose_action(
+                incident_id="inc_win",
+                action="kill_pid",
+                target="24190",
+                reason="test",
+            )
+            self.assertIsInstance(challenge, MRTRChallenge)
+            with mock.patch("deskguard_server.actions.os.name", "nt"):
+                res = gate.confirm_action(
+                    incident_id="inc_win",
+                    nonce=challenge.challenge.nonce,
+                    args_hash=challenge.challenge.args_hash,
+                    approved=True,
+                )
+            self.assertIsInstance(res, ErrorEnvelope)
+            self.assertEqual(res.error.code, "UNSUPPORTED_PLATFORM")
