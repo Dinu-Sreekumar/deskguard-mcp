@@ -16,9 +16,8 @@ AI harnesses (**Claude Code**, **Cursor**, **Cline**, **Roo Code**, **Antigravit
 
 Paste this prompt into your agent to install and register DeskGuard-MCP automatically:
 
-
-```bash
-Install DeskGuard-MCP from https://github.com/Dinu-Sreekumar/deskguard-mcp using its unprivileged installer (`install.sh` on Linux/macOS or `install.ps1` on Windows), skip standalone model/API-key setup, start the MCP server (`scripts/dev.py serve`), read the connection config from `scripts/dev.py mcp-config`, and register it as an MCP server for me.
+```text
+Install DeskGuard-MCP from https://github.com/Dinu-Sreekumar/deskguard-mcp using its unprivileged installer (install.sh on Linux/macOS or install.ps1 on Windows), skip standalone model/API-key setup, start the MCP server (scripts/dev.py serve), read the connection config from scripts/dev.py mcp-config, and register it as an MCP server for me.
 ```
 
 Or register it manually after starting the server (`scripts/dev.py serve`):
@@ -49,7 +48,7 @@ No `sudo` or Administrator rights required. The installer sets up `.venv`, optio
 curl -fsSL https://raw.githubusercontent.com/Dinu-Sreekumar/deskguard-mcp/main/install.sh | bash
 ```
 
-Next: [Running DeskGuard-MCP (Linux/macOS & switching AI models)](docs/RUNNING.md)
+Next: [Running DeskGuard-MCP (Linux/macOS & switching AI models)](docs/RUNNING_UNIX.md)
 
 **Windows (PowerShell):**
 
@@ -57,7 +56,7 @@ Next: [Running DeskGuard-MCP (Linux/macOS & switching AI models)](docs/RUNNING.m
 irm https://raw.githubusercontent.com/Dinu-Sreekumar/deskguard-mcp/main/install.ps1 | iex
 ```
 
-Next: [Running DeskGuard-MCP (Windows & switching AI models)](docs/RUNNING.md)
+Next: [Running DeskGuard-MCP (Windows & switching AI models)](docs/RUNNING_WINDOWS.md)
 
 To configure or switch standalone AI models anytime (Gemini, Ollama, OpenRouter, Groq, DeepSeek, OpenAI, or any OpenAI-compatible URL):
 
