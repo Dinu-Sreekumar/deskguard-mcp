@@ -202,10 +202,10 @@ class TestSharedAndDB(unittest.TestCase):
         from shared.devdesk_client import _read_workpulse_active_db
 
         with tempfile.TemporaryDirectory() as tmp:
-            special_dir = Path(tmp) / "dir?mode=rw#frag%20end"
+            special_dir = Path(tmp) / ("dir#frag%20end" if os.name == "nt" else "dir?mode=rw#frag%20end")
             special_dir.mkdir()
 
-            tdb = special_dir / "telemetry?x=1#y%z.db"
+            tdb = special_dir / ("telemetry#y%z.db" if os.name == "nt" else "telemetry?x=1#y%z.db")
             init_telemetry_db(tdb)
             conn = sqlite3.connect(str(tdb))
             conn.execute(
@@ -227,7 +227,7 @@ class TestSharedAndDB(unittest.TestCase):
             self.assertEqual(len(env.rows), 1)
             self.assertEqual(env.rows[0]["source"], "syslog")
 
-            wpdb = special_dir / "workpulse?a=1#b%c.db"
+            wpdb = special_dir / ("workpulse#b%c.db" if os.name == "nt" else "workpulse?a=1#b%c.db")
             wconn = sqlite3.connect(str(wpdb))
             wconn.execute(
                 """
