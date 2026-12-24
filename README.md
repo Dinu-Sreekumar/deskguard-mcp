@@ -18,11 +18,15 @@ No `sudo` or Administrator rights required.
 curl -fsSL https://raw.githubusercontent.com/Dinu-Sreekumar/deskguard-mcp/main/install.sh | bash
 ```
 
+Next: [Running DeskGuard-MCP (Linux/macOS & switching AI models)](docs/RUNNING.md)
+
 **Windows (PowerShell):**
 
 ```powershell
 irm https://raw.githubusercontent.com/Dinu-Sreekumar/deskguard-mcp/main/install.ps1 | iex
 ```
+
+Next: [Running DeskGuard-MCP (Windows & switching AI models)](docs/RUNNING.md)
 
 > Inspect [`install.sh`](./install.sh) / [`install.ps1`](./install.ps1) before piping to a shell, or follow the manual setup steps below. Override the target path with `DESKGUARD_INSTALL_DIR` (defaults: `~/.local/share/deskguard-mcp` on POSIX, `%LOCALAPPDATA%\deskguard-mcp` on Windows).
 
