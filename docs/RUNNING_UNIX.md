@@ -52,13 +52,31 @@ External AI harnesses (**Claude Code**, **Cursor**, **Cline**, **Roo Code**, **A
 
 ### Automated setup prompt (1-click copy)
 
-Paste this prompt into your AI harness to install and register DeskGuard-MCP automatically:
+Paste this prompt into your AI harness to install and register DeskGuard-MCP over zero-daemon `stdio` automatically:
 
 ```text
-Install DeskGuard-MCP from https://github.com/Dinu-Sreekumar/deskguard-mcp using its unprivileged installer (install.sh), skip standalone model/API-key setup, start the MCP server (.venv/bin/python scripts/dev.py serve), read the connection config from .venv/bin/python scripts/dev.py mcp-config, and register it as an MCP server for me.
+Install DeskGuard-MCP from https://github.com/Dinu-Sreekumar/deskguard-mcp using its unprivileged installer (install.sh), skip standalone model/API-key setup, read the stdio connection config from .venv/bin/python scripts/dev.py mcp-config --transport stdio, and register it as an MCP server for me.
 ```
 
-### Manual setup
+### Zero-daemon `stdio` (no port `8800`, no bearer token)
+
+No background server is required. `confirm_action` always fails closed (`FORBIDDEN`) over `stdio` because there is no separate human credential; human approvals stay on the SOC dashboard or a human-credential HTTP endpoint.
+
+**Claude Code:**
+
+```bash
+.venv/bin/python scripts/dev.py mcp-config --transport stdio --client claude
+# Run the printed `claude mcp add --transport stdio deskguard -- ...` command
+```
+
+**Cursor / Cline / Roo Code / Antigravity (JSON):**
+
+```bash
+.venv/bin/python scripts/dev.py mcp-config --transport stdio --client json
+# Add the printed `mcpServers` block to your harness MCP config
+```
+
+### Streamable HTTP (manual setup — use with the live SOC dashboard)
 
 1. Start the MCP server (auto-generates a `0600` bearer token at `~/.config/deskguard/token` on first loopback start):
 

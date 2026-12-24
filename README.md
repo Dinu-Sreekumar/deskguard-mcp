@@ -14,26 +14,30 @@ Choose how you want to use DeskGuard-MCP:
 
 AI harnesses (**Claude Code**, **Cursor**, **Cline**, **Roo Code**, **Antigravity**) bring their own LLM and only need DeskGuard-MCP running as a guarded local MCP tool server.
 
-Paste this prompt into your agent to install and register DeskGuard-MCP automatically:
+Paste this prompt into your agent to install and register DeskGuard-MCP automatically (zero-daemon `stdio`, no port or bearer token required):
 
 ```text
-Install DeskGuard-MCP from https://github.com/Dinu-Sreekumar/deskguard-mcp using its unprivileged installer (install.sh on Linux/macOS or install.ps1 on Windows), skip standalone model/API-key setup, start the MCP server (scripts/dev.py serve), read the connection config from scripts/dev.py mcp-config, and register it as an MCP server for me.
+Install DeskGuard-MCP from https://github.com/Dinu-Sreekumar/deskguard-mcp using its unprivileged installer (install.sh on Linux/macOS or install.ps1 on Windows), skip standalone model/API-key setup, read the stdio connection config from scripts/dev.py mcp-config --transport stdio, and register it as an MCP server for me.
 ```
 
-Or register it manually after starting the server (`scripts/dev.py serve`):
+Or register it manually:
 
-**Claude Code:**
+**Zero-daemon `stdio` (no port `8800`, no bearer token):**
+
+`confirm_action` always fails closed (`FORBIDDEN`) over `stdio` because there is no separate human credential; human approvals stay on the SOC dashboard or a human-credential HTTP endpoint.
 
 ```bash
-python3 scripts/dev.py mcp-config --client claude
-# Run the printed `claude mcp add --transport http deskguard ...` command
+python3 scripts/dev.py mcp-config --transport stdio --client claude  # Claude Code
+python3 scripts/dev.py mcp-config --transport stdio --client json    # Cursor / Cline / Roo Code / Antigravity
 ```
 
-**Cursor / Cline / Roo Code / Antigravity (JSON):**
+**Streamable HTTP (`--transport http`, default — use with the live SOC dashboard):**
+
+Start the server first (`scripts/dev.py serve`), then generate the authenticated config:
 
 ```bash
-python3 scripts/dev.py mcp-config --client json
-# Add the printed `mcpServers` block to your harness MCP config
+python3 scripts/dev.py mcp-config --transport http --client claude   # Claude Code
+python3 scripts/dev.py mcp-config --transport http --client json     # Cursor / Cline / Roo Code / Antigravity
 ```
 
 *(On Windows, replace `python3` with `py` or `.venv\Scripts\python.exe`.)*
