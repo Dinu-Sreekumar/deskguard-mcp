@@ -9,6 +9,27 @@ function Fail([string]$Message) {
     exit 1
 }
 
+function Find-Uv {
+    $cmd = Get-Command uv -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $localUv = Join-Path $env:USERPROFILE ".local\bin\uv.exe"
+    if (Test-Path $localUv) { return $localUv }
+    return $null
+}
+
+function Prompt-YesNo([string]$PromptText) {
+    if (-not [Environment]::UserInteractive) {
+        return $null
+    }
+    try {
+        $reply = Read-Host $PromptText
+    } catch {
+        return $null
+    }
+    if ($reply -match '^(y|yes)$') { return $true }
+    return $false
+}
+
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
     Fail "git is required but not found. Install it with: winget install --id Git.Git -e"
 }
@@ -16,6 +37,8 @@ if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
 $pyCmd = $null
 $pyArgs = @()
 $pyVersion = $null
+$useUvVenv = $false
+$uvBin = $null
 
 $candidates = @(
     @{ Cmd = "py"; Args = @("-3") },
@@ -42,9 +65,57 @@ foreach ($cand in $candidates) {
 
 if (-not $pyCmd) {
     if ($pyVersion) {
-        Fail "Python >= 3.12 is required (found $pyVersion). Install it with: winget install --id Python.Python.3.12 -e"
+        Write-Host "Python >= 3.12 is required (found $pyVersion)."
+    } else {
+        Write-Host "Python >= 3.12 is required, but a compatible Python installation was not found."
     }
-    Fail "Python (>= 3.12) is required but not found. Install it with: winget install --id Python.Python.3.12 -e"
+
+    $uvBin = Find-Uv
+    if ($uvBin) {
+        Write-Host ""
+        Write-Host "Manual command:"
+        Write-Host "  uv python install 3.12"
+        Write-Host ""
+        $confirm = Prompt-YesNo "Install Python 3.12 automatically via uv? [y/N]"
+        if ($null -eq $confirm) {
+            Write-Host "No interactive terminal detected. Run the command above manually and re-run this installer."
+            exit 0
+        }
+        if (-not $confirm) {
+            Write-Host "Aborted without making any changes."
+            exit 0
+        }
+        & $uvBin python install 3.12
+        if ($LASTEXITCODE -ne 0) { Fail "uv python install 3.12 failed with exit code $LASTEXITCODE." }
+        $useUvVenv = $true
+    } else {
+        Write-Host "To install Python 3.12 cleanly without Administrator rights, uv is recommended."
+        Write-Host ""
+        Write-Host "Manual commands:"
+        Write-Host "  uv:      irm https://astral.sh/uv/install.ps1 | iex"
+        Write-Host "           uv python install 3.12"
+        Write-Host "  winget:  winget install -e --id Python.Python.3.12 --scope user"
+        Write-Host ""
+        $confirm = Prompt-YesNo "Install uv and Python 3.12 automatically? [y/N]"
+        if ($null -eq $confirm) {
+            Write-Host "No interactive terminal detected. Run one of the manual commands above and re-run this installer."
+            exit 0
+        }
+        if (-not $confirm) {
+            Write-Host "Aborted without making any changes."
+            exit 0
+        }
+        Invoke-Expression (Invoke-RestMethod -Uri "https://astral.sh/uv/install.ps1")
+        $uvDir = Join-Path $env:USERPROFILE ".local\bin"
+        $env:PATH = "$uvDir;$env:PATH"
+        $uvBin = Find-Uv
+        if (-not $uvBin) {
+            Fail "uv was installed, but could not be found in PATH or $uvDir."
+        }
+        & $uvBin python install 3.12
+        if ($LASTEXITCODE -ne 0) { Fail "uv python install 3.12 failed with exit code $LASTEXITCODE." }
+        $useUvVenv = $true
+    }
 }
 
 if (Test-Path $installDir) {
@@ -63,6 +134,18 @@ if (Test-Path $installDir) {
     Write-Host "Cloning DeskGuard-MCP into $installDir..."
     git clone $repoUrl $installDir
     if ($LASTEXITCODE -ne 0) { Fail "git clone failed with exit code $LASTEXITCODE." }
+}
+
+if ($useUvVenv) {
+    $venvDir = Join-Path $installDir ".venv"
+    if (-not (Test-Path $venvDir)) {
+        Write-Host "Creating Python 3.12 virtual environment with uv..."
+        & $uvBin venv --python 3.12 --seed $venvDir
+        if ($LASTEXITCODE -ne 0) { Fail "uv venv failed with exit code $LASTEXITCODE." }
+    }
+    $pyCmd = Join-Path $venvDir "Scripts\python.exe"
+    $pyArgs = @()
+    $pyVersion = "3.12 (uv)"
 }
 
 $devScript = Join-Path $installDir "scripts\dev.py"
@@ -84,4 +167,8 @@ if ($LASTEXITCODE -ne 0) { Fail "Doctor reported hard failure(s) (exit code $LAS
 Write-Host ""
 Write-Host "DeskGuard-MCP is installed at: $installDir"
 Write-Host "Next step:"
-Write-Host "  cd `"$installDir`"; py scripts\dev.py demo"
+if ($useUvVenv) {
+    Write-Host "  cd `"$installDir`"; .venv\Scripts\python.exe scripts\dev.py demo"
+} else {
+    Write-Host "  cd `"$installDir`"; py scripts\dev.py demo"
+}
