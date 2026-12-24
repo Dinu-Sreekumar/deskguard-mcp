@@ -56,6 +56,62 @@ is_venv_healthy() {
   "$venv_dir/bin/python" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' >/dev/null 2>&1
 }
 
+env_has_gemini_key() {
+  local env_file="$1"
+  [ -f "$env_file" ] || return 1
+  local line="" val=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    case "$line" in
+      \#*|'') continue ;;
+      "export GEMINI_API_KEY="*) val="${line#export GEMINI_API_KEY=}" ;;
+      "GEMINI_API_KEY="*) val="${line#GEMINI_API_KEY=}" ;;
+      *) continue ;;
+    esac
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    case "$val" in
+      \"*\") val="${val#\"}"; val="${val%\"}" ;;
+      \'*\') val="${val#\'}"; val="${val%\'}" ;;
+    esac
+    if [ -n "$val" ]; then
+      return 0
+    fi
+  done < "$env_file"
+  return 1
+}
+
+write_gemini_key() {
+  local env_file="$1"
+  local key_val="$2"
+  local tmp_file=""
+  local old_umask=""
+  old_umask="$(umask)"
+  umask 077
+  tmp_file="$(mktemp "$(dirname "$env_file")/.env.tmp.XXXXXX")"
+  chmod 600 "$tmp_file"
+  local replaced=0 line=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      "GEMINI_API_KEY="*|"export GEMINI_API_KEY="*)
+        if [ "$replaced" -eq 0 ]; then
+          printf 'GEMINI_API_KEY=%s\n' "$key_val" >> "$tmp_file"
+          replaced=1
+        fi
+        ;;
+      *)
+        printf '%s\n' "$line" >> "$tmp_file"
+        ;;
+    esac
+  done < "$env_file"
+  if [ "$replaced" -eq 0 ]; then
+    printf 'GEMINI_API_KEY=%s\n' "$key_val" >> "$tmp_file"
+  fi
+  mv "$tmp_file" "$env_file"
+  chmod 600 "$env_file"
+  umask "$old_umask"
+}
+
 prompt_yes_no() {
   local prompt="$1"
   local reply=""
@@ -232,9 +288,31 @@ RESOLVED_INSTALL_DIR="$("$PY_EXE" "$INSTALL_DIR/scripts/dev.py" install-dir 2>/d
 printf '%s\n' "$RESOLVED_INSTALL_DIR" > "$MARKER_FILE"
 chmod 600 "$MARKER_FILE" 2>/dev/null || true
 
-if [ ! -f "$INSTALL_DIR/.env" ] && [ -f "$INSTALL_DIR/.env.example" ]; then
-  cp "$INSTALL_DIR/.env.example" "$INSTALL_DIR/.env"
-  printf 'Created %s/.env from .env.example\n' "$INSTALL_DIR"
+ENV_FILE="$INSTALL_DIR/.env"
+if [ ! -f "$ENV_FILE" ] && [ -f "$INSTALL_DIR/.env.example" ]; then
+  cp "$INSTALL_DIR/.env.example" "$ENV_FILE"
+  printf 'Created %s from .env.example\n' "$ENV_FILE"
+fi
+
+if [ -f "$ENV_FILE" ] && ! env_has_gemini_key "$ENV_FILE"; then
+  if (exec </dev/tty) 2>/dev/null; then
+    printf 'Enter GEMINI_API_KEY (optional, press Enter to skip for local/demo mode): ' >/dev/tty
+    gemini_key=""
+    IFS= read -r -s gemini_key </dev/tty || gemini_key=""
+    printf '\n' >/dev/tty
+    gemini_key="${gemini_key%$'\r'}"
+    gemini_key="${gemini_key#"${gemini_key%%[![:space:]]*}"}"
+    gemini_key="${gemini_key%"${gemini_key##*[![:space:]]}"}"
+    if [ -n "$gemini_key" ]; then
+      write_gemini_key "$ENV_FILE" "$gemini_key"
+      unset gemini_key
+      printf 'Saved GEMINI_API_KEY to %s (0600 permissions) — edit anytime.\n' "$ENV_FILE"
+    else
+      printf 'Skipped. To enable Gemini later, add GEMINI_API_KEY=your_key to %s\n' "$ENV_FILE"
+    fi
+  else
+    printf 'To enable Gemini later, add GEMINI_API_KEY=your_key to %s\n' "$ENV_FILE"
+  fi
 fi
 
 printf 'Running DeskGuard pre-flight checks...\n'

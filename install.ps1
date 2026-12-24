@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$Repair
 )
 
@@ -49,6 +49,57 @@ function Test-VenvHealthy([string]$VenvDir) {
     $code = $LASTEXITCODE
     $ErrorActionPreference = $prevPref
     return ($code -eq 0)
+}
+
+function Test-EnvHasGeminiKey([string]$EnvPath) {
+    if (-not (Test-Path $EnvPath)) { return $false }
+    foreach ($line in (Get-Content -Path $EnvPath -ErrorAction SilentlyContinue)) {
+        if ($line -match '^\s*(?:export\s+)?GEMINI_API_KEY=(.*)$') {
+            $val = $Matches[1].Trim()
+            if (($val.StartsWith('"') -and $val.EndsWith('"') -and $val.Length -ge 2) -or
+                ($val.StartsWith("'") -and $val.EndsWith("'") -and $val.Length -ge 2)) {
+                $val = $val.Substring(1, $val.Length - 2)
+            }
+            if (-not [string]::IsNullOrWhiteSpace($val)) {
+                return $true
+            }
+        }
+    }
+    return $false
+}
+
+function Write-GeminiKeyToEnv([string]$EnvPath, [string]$Value) {
+    $lines = @(Get-Content -Path $EnvPath -ErrorAction SilentlyContinue)
+    $updated = [System.Collections.Generic.List[string]]::new()
+    $replaced = $false
+    foreach ($line in $lines) {
+        if ($line -match '^\s*(?:export\s+)?GEMINI_API_KEY=') {
+            if (-not $replaced) {
+                $updated.Add("GEMINI_API_KEY=$Value")
+                $replaced = $true
+            }
+        } else {
+            $updated.Add($line)
+        }
+    }
+    if (-not $replaced) {
+        $updated.Add("GEMINI_API_KEY=$Value")
+    }
+    $tmpPath = Join-Path (Split-Path -Parent $EnvPath) (".env.tmp." + [System.Guid]::NewGuid().ToString("N"))
+    Set-Content -Path $tmpPath -Value $updated -Encoding UTF8
+    Move-Item -Path $tmpPath -Destination $EnvPath -Force
+    try {
+        $icacls = Get-Command icacls -ErrorAction SilentlyContinue
+        $user = if ($env:USERNAME) { $env:USERNAME } else { [Environment]::UserName }
+        if ($icacls -and $user) {
+            $principal = if ($env:USERDOMAIN) { "$($env:USERDOMAIN)\$user" } else { $user }
+            $prevPref = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            $null = & $icacls.Source $EnvPath /inheritance:r /grant:r "${principal}:F" 2>$null
+            $ErrorActionPreference = $prevPref
+        }
+    } catch {
+    }
 }
 
 function Find-Uv {
@@ -279,6 +330,46 @@ $envExample = Join-Path $installDir ".env.example"
 if (-not (Test-Path $envFile) -and (Test-Path $envExample)) {
     Copy-Item -Path $envExample -Destination $envFile
     Write-Host "Created $envFile from .env.example"
+}
+
+if ((Test-Path $envFile) -and -not (Test-EnvHasGeminiKey $envFile)) {
+    if ([Environment]::UserInteractive) {
+        $secureKey = $null
+        $bstr = [IntPtr]::Zero
+        $plainKey = $null
+        $prompted = $false
+        try {
+            $secureKey = Read-Host -AsSecureString "Enter GEMINI_API_KEY (optional, press Enter to skip for local/demo mode)"
+            $prompted = $true
+        } catch {
+            Write-Host "To enable Gemini later, add GEMINI_API_KEY=your_key to $envFile"
+        }
+        if ($prompted) {
+            try {
+                if ($null -ne $secureKey -and $secureKey.Length -gt 0) {
+                    $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureKey)
+                    $plainKey = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+                    if ($null -ne $plainKey) {
+                        $plainKey = $plainKey.Trim()
+                    }
+                }
+                if (-not [string]::IsNullOrWhiteSpace($plainKey)) {
+                    Write-GeminiKeyToEnv -EnvPath $envFile -Value $plainKey
+                    Write-Host "Saved GEMINI_API_KEY to $envFile — edit anytime."
+                } else {
+                    Write-Host "Skipped. To enable Gemini later, add GEMINI_API_KEY=your_key to $envFile"
+                }
+            } finally {
+                if ($bstr -ne [IntPtr]::Zero) {
+                    [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+                }
+                $plainKey = $null
+                $secureKey = $null
+            }
+        }
+    } else {
+        Write-Host "To enable Gemini later, add GEMINI_API_KEY=your_key to $envFile"
+    }
 }
 
 Write-Host "Running DeskGuard pre-flight checks..."
