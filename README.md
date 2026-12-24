@@ -110,11 +110,14 @@ make test             # or: python3 scripts/dev.py test  /  py scripts\dev.py te
 Other common commands:
 
 ```bash
+deskguard investigate "Check for suspicious activity" --file ~/Downloads/test.log
 .venv/bin/deskguard collect --seed-demo
 .venv/bin/deskguard investigate "High outbound traffic on port 4444" --mode deterministic
 .venv/bin/deskguard audit-verify
 .venv/bin/deskguard eval --suite ./eval/redteam_v1.jsonl --compare-modes --compare-context --output eval/results/latest.json --resume
 ```
+
+See [docs/CLI.md](docs/CLI.md) for every command's purpose, inputs, expected outputs, and flags.
 
 ## How It Works
 
