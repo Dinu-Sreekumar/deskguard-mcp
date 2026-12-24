@@ -8,9 +8,37 @@ Logs & Telemetry -> Prompt/Tool Guard -> Sandbox / Read-Only SQL -> Human Approv
 
 ## Quickstart
 
-### One-Command Install
+Choose how you want to use DeskGuard-MCP:
 
-No `sudo` or Administrator rights required.
+### Option 1: Use with your AI Harness (No API key needed)
+
+AI harnesses (**Claude Code**, **Cursor**, **Cline**, **Roo Code**, **Antigravity**) bring their own LLM and only need DeskGuard-MCP running as a guarded local MCP tool server.
+
+Paste this prompt into your agent to install and register DeskGuard-MCP automatically:
+
+> Install DeskGuard-MCP from https://github.com/Dinu-Sreekumar/deskguard-mcp using its unprivileged installer (`install.sh` on Linux/macOS or `install.ps1` on Windows), skip standalone model/API-key setup, start the MCP server (`scripts/dev.py serve`), read the connection config from `scripts/dev.py mcp-config`, and register it as an MCP server for me.
+
+Or register it manually after starting the server (`scripts/dev.py serve`):
+
+**Claude Code:**
+
+```bash
+python3 scripts/dev.py mcp-config --client claude
+# Run the printed `claude mcp add --transport http deskguard ...` command
+```
+
+**Cursor / Cline / Roo Code / Antigravity (JSON):**
+
+```bash
+python3 scripts/dev.py mcp-config --client json
+# Add the printed `mcpServers` block to your harness MCP config
+```
+
+*(On Windows, replace `python3` with `py` or `.venv\Scripts\python.exe`.)*
+
+### Option 2: Run Standalone (Built-in Agent & SOC Dashboard)
+
+No `sudo` or Administrator rights required. The installer sets up `.venv`, optionally launches `scripts/dev.py model` to pick a provider/model (skip if using an external harness), and runs `doctor`.
 
 **Linux / macOS:**
 
@@ -27,6 +55,13 @@ irm https://raw.githubusercontent.com/Dinu-Sreekumar/deskguard-mcp/main/install.
 ```
 
 Next: [Running DeskGuard-MCP (Windows & switching AI models)](docs/RUNNING.md)
+
+To configure or switch standalone AI models anytime (Gemini, Ollama, OpenRouter, Groq, DeepSeek, OpenAI, or any OpenAI-compatible URL):
+
+```bash
+.venv/bin/python scripts/dev.py model          # Linux / macOS
+.venv\Scripts\python.exe scripts\dev.py model  # Windows (PowerShell)
+```
 
 > Inspect [`install.sh`](./install.sh) / [`install.ps1`](./install.ps1) before piping to a shell, or follow the manual setup steps below. Override the target path with `DESKGUARD_INSTALL_DIR` (defaults: `~/.local/share/deskguard-mcp` on POSIX, `%LOCALAPPDATA%\deskguard-mcp` on Windows).
 
