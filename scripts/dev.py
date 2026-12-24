@@ -143,8 +143,14 @@ def cmd_clean(_args: list[str]) -> int:
     return 0
 
 
+def cmd_install_dir(_args: list[str]) -> int:
+    print(ROOT.resolve())
+    return 0
+
+
 COMMANDS = {
     "install": cmd_install,
+    "install-dir": cmd_install_dir,
     "demo": cmd_demo,
     "serve": cmd_serve,
     "doctor": cmd_doctor,
@@ -156,6 +162,8 @@ COMMANDS = {
 
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] == "--install-dir":
+        return cmd_install_dir(raw[1:])
     if not raw or raw[0] in {"-h", "--help"}:
         names = ", ".join(COMMANDS)
         print(f"Usage: {Path(sys.executable).name} scripts/dev.py <command> [args...]")
