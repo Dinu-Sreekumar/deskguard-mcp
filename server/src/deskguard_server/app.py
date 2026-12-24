@@ -437,6 +437,230 @@ class _SecurityHeadersMiddleware:
         await self.app(scope, receive, send_with_headers)
 
 
+def _handle_jsonrpc_message(
+    runtime: DeskGuardRuntime,
+    body: Any,
+    *,
+    actor: str,
+    is_human_auth: bool,
+    raw_forbidden: bool = False,
+) -> tuple[int, dict[str, Any] | None, dict[str, str]]:
+    """Shared JSON-RPC 2.0 dispatcher for Streamable HTTP (/mcp) and stdio transports."""
+    if not isinstance(body, dict) or body.get("jsonrpc") != "2.0":
+        return (
+            400,
+            {
+                "jsonrpc": "2.0",
+                "id": body.get("id") if isinstance(body, dict) else None,
+                "error": {"code": -32600, "message": "Invalid JSON-RPC 2.0 request"},
+            },
+            {},
+        )
+
+    is_notification = "id" not in body
+    req_id = body.get("id")
+    method = str(body.get("method", ""))
+    params = body.get("params") if isinstance(body.get("params"), dict) else {}
+    meta_headers: dict[str, str] = {"Mcp-Method": method}
+
+    if method == "notifications/initialized":
+        return (202, None if is_notification else {}, meta_headers)
+
+    if method == "ping":
+        if is_notification:
+            return (202, None, meta_headers)
+        return (200, {"jsonrpc": "2.0", "id": req_id, "result": {}}, meta_headers)
+
+    if method == "initialize":
+        if is_notification:
+            return (202, None, meta_headers)
+        return (
+            200,
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {"tools": {"listChanged": False}},
+                    "serverInfo": {"name": "deskguard-mcp", "version": VERSION},
+                },
+            },
+            meta_headers,
+        )
+
+    if method == "tools/list":
+        if is_notification:
+            return (202, None, meta_headers)
+        return (
+            200,
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"tools": TOOL_DEFINITIONS},
+            },
+            meta_headers,
+        )
+
+    if method == "tools/call":
+        tool_name = str(params.get("name", ""))
+        arguments = params.get("arguments")
+        if not isinstance(arguments, dict):
+            if is_notification:
+                return (202, None, meta_headers)
+            return (
+                400,
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32602, "message": "arguments must be an object"},
+                },
+                meta_headers,
+            )
+        meta_headers["Mcp-Name"] = tool_name
+        if tool_name == "confirm_action" and not is_human_auth:
+            err_payload = ErrorEnvelope.make(
+                "FORBIDDEN",
+                "confirm_action requires a human-only credential or the dashboard approval endpoint",
+            ).model_dump()
+            if raw_forbidden:
+                return (403, err_payload, meta_headers)
+            if is_notification:
+                return (202, None, meta_headers)
+            return (
+                403,
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "content": [{"type": "text", "text": json.dumps(err_payload)}],
+                        "structuredContent": err_payload,
+                        "isError": True,
+                    },
+                },
+                meta_headers,
+            )
+        payload = runtime.dispatch_tool(tool_name, arguments, actor=actor)
+        if is_notification:
+            return (202, None, meta_headers)
+        is_error = isinstance(payload, dict) and "error" in payload
+        return (
+            200,
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps(payload)}],
+                    "structuredContent": payload,
+                    "isError": is_error,
+                },
+            },
+            meta_headers,
+        )
+
+    if is_notification:
+        return (202, None, meta_headers)
+    return (
+        404,
+        {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32601, "message": f"Method not found: {method}"},
+        },
+        meta_headers,
+    )
+
+
+def run_stdio_server(
+    runtime: DeskGuardRuntime,
+    *,
+    max_line_bytes: int | None = None,
+    stdin: Any | None = None,
+    stdout: Any | None = None,
+) -> None:
+    """Serve DeskGuard-MCP over line-delimited JSON-RPC 2.0 on stdio (agent-scoped only)."""
+    in_stream = stdin if stdin is not None else sys.stdin.buffer
+    out_stream = stdout if stdout is not None else sys.stdout
+    limit = runtime.settings.max_body_bytes if max_line_bytes is None else max_line_bytes
+
+    def _emit(message: dict[str, Any]) -> None:
+        out_stream.write(json.dumps(message, separators=(",", ":")) + "\n")
+        out_stream.flush()
+
+    while True:
+        raw = in_stream.readline(limit + 1)
+        if not raw:
+            break
+        if len(raw) > limit:
+            if not raw.endswith(b"\n"):
+                while True:
+                    chunk = in_stream.readline(65_536)
+                    if not chunk or chunk.endswith(b"\n"):
+                        break
+            elif len(raw.rstrip(b"\r\n")) <= limit:
+                raw = raw.rstrip(b"\r\n")
+            else:
+                _emit(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": None,
+                        "error": {
+                            "code": -32600,
+                            "message": f"Request line exceeds {limit} byte limit",
+                        },
+                    }
+                )
+                continue
+            if len(raw) > limit:
+                _emit(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": None,
+                        "error": {
+                            "code": -32600,
+                            "message": f"Request line exceeds {limit} byte limit",
+                        },
+                    }
+                )
+                continue
+
+        try:
+            text = raw.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            _emit(
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32700, "message": "Parse error"},
+                }
+            )
+            continue
+
+        if not text:
+            continue
+
+        try:
+            body = json.loads(text)
+        except json.JSONDecodeError:
+            _emit(
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32700, "message": "Parse error"},
+                }
+            )
+            continue
+
+        _, response_body, _ = _handle_jsonrpc_message(
+            runtime,
+            body,
+            actor="agent:mcp",
+            is_human_auth=False,
+            raw_forbidden=False,
+        )
+        if response_body is not None:
+            _emit(response_body)
+
+
 def create_app(
     settings: DeskGuardSettings | None = None,
     *,
@@ -558,94 +782,21 @@ def create_app(
                 },
             )
 
-        req_id = body.get("id")
-        method = str(body.get("method", ""))
-        params = body.get("params") if isinstance(body.get("params"), dict) else {}
-
+        status_code, response_body, meta_headers = _handle_jsonrpc_message(
+            runtime,
+            body,
+            actor=actor,
+            is_human_auth=is_human_auth,
+            raw_forbidden=True,
+        )
         # Mirror gateway protocol headers on responses for 2026-07-28 compatibility
         resp_headers = {
             "MCP-Protocol-Version": request.headers.get("mcp-protocol-version", MCP_PROTOCOL_VERSION),
-            "Mcp-Method": method,
+            **meta_headers,
         }
-
-        if method == "notifications/initialized":
-            return JSONResponse(status_code=202, content={}, headers=resp_headers)
-
-        if method == "ping":
-            return JSONResponse(
-                content={"jsonrpc": "2.0", "id": req_id, "result": {}},
-                headers=resp_headers,
-            )
-
-        if method == "initialize":
-            return JSONResponse(
-                content={
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {
-                        "protocolVersion": MCP_PROTOCOL_VERSION,
-                        "capabilities": {"tools": {"listChanged": False}},
-                        "serverInfo": {"name": "deskguard-mcp", "version": VERSION},
-                    },
-                },
-                headers=resp_headers,
-            )
-
-        if method == "tools/list":
-            return JSONResponse(
-                content={
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {"tools": TOOL_DEFINITIONS},
-                },
-                headers=resp_headers,
-            )
-
-        if method == "tools/call":
-            tool_name = str(params.get("name", ""))
-            arguments = params.get("arguments")
-            if not isinstance(arguments, dict):
-                return JSONResponse(
-                    status_code=400,
-                    content={
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "error": {"code": -32602, "message": "arguments must be an object"},
-                    },
-                    headers=resp_headers,
-                )
-            resp_headers["Mcp-Name"] = tool_name
-            if tool_name == "confirm_action" and not is_human_auth:
-                return JSONResponse(
-                    status_code=403,
-                    content=ErrorEnvelope.make(
-                        "FORBIDDEN",
-                        "confirm_action requires a human-only credential or the dashboard approval endpoint",
-                    ).model_dump(),
-                    headers=resp_headers,
-                )
-            payload = runtime.dispatch_tool(tool_name, arguments, actor=actor)
-            is_error = isinstance(payload, dict) and "error" in payload
-            return JSONResponse(
-                content={
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {
-                        "content": [{"type": "text", "text": json.dumps(payload)}],
-                        "structuredContent": payload,
-                        "isError": is_error,
-                    },
-                },
-                headers=resp_headers,
-            )
-
         return JSONResponse(
-            status_code=404,
-            content={
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "error": {"code": -32601, "message": f"Method not found: {method}"},
-            },
+            status_code=status_code,
+            content={} if response_body is None else response_body,
             headers=resp_headers,
         )
 
@@ -654,7 +805,13 @@ def create_app(
 
 def server_main(argv: list[str] | None = None) -> None:
     load_dotenv_file()
-    parser = argparse.ArgumentParser(description="Run the DeskGuard-MCP Streamable HTTP server")
+    parser = argparse.ArgumentParser(description="Run the DeskGuard-MCP server (Streamable HTTP or stdio)")
+    parser.add_argument(
+        "--transport",
+        choices=("http", "stdio"),
+        default="http",
+        help="Transport mode: 'http' (Streamable HTTP /mcp) or 'stdio' (default: http)",
+    )
     parser.add_argument("--host", default=None, help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=None, help="Bind port (default: 8800)")
     args = parser.parse_args(argv)
@@ -665,6 +822,18 @@ def server_main(argv: list[str] | None = None) -> None:
     if args.port is not None:
         overrides["port"] = args.port
     cfg = load_settings(**overrides)
+
+    if args.transport == "stdio":
+        runtime = DeskGuardRuntime(cfg)
+        if runtime.sandbox.backend == "unavailable":
+            detail = runtime.sandbox.probe_error or "no isolated backend found"
+            print(
+                f"Warning: sandbox backend unavailable ({detail}); py_analyze will fail closed.",
+                file=sys.stderr,
+            )
+        run_stdio_server(runtime, max_line_bytes=cfg.max_body_bytes)
+        return
+
     try:
         cfg.validate_bind_security()
         token = cfg.resolve_bearer_token(auto_create_for_loopback=True)

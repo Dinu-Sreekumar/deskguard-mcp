@@ -664,8 +664,14 @@ def cmd_mcp_config(args: list[str]) -> int:
         prog="scripts/dev.py mcp-config",
         description=(
             "Print ready-to-use MCP registration config for Claude Code or JSON-based "
-            "harnesses (Cursor, Cline, Roo Code, Antigravity) using the local bearer token."
+            "harnesses (Cursor, Cline, Roo Code, Antigravity) over HTTP or stdio."
         ),
+    )
+    parser.add_argument(
+        "--transport",
+        choices=("http", "stdio"),
+        default="http",
+        help="MCP transport mode: 'http' (Streamable HTTP, requires token) or 'stdio' (default: http).",
     )
     parser.add_argument(
         "--client",
@@ -676,9 +682,27 @@ def cmd_mcp_config(args: list[str]) -> int:
     parser.add_argument(
         "--url",
         default="http://127.0.0.1:8800/mcp",
-        help="MCP HTTP endpoint URL (default: http://127.0.0.1:8800/mcp).",
+        help="MCP HTTP endpoint URL (used when --transport http; default: http://127.0.0.1:8800/mcp).",
     )
     parsed = parser.parse_args(args)
+
+    if parsed.transport == "stdio":
+        venv_python = _venv_exe("python", fallback=sys.executable)
+        stdio_args = ["-m", "deskguard_agent.cli", "serve", "--transport", "stdio"]
+        if parsed.client == "claude":
+            py_disp = f'"{venv_python}"' if any(ch.isspace() for ch in venv_python) else venv_python
+            print(f"claude mcp add --transport stdio deskguard -- {py_disp} {' '.join(stdio_args)}")
+            return 0
+        payload = {
+            "mcpServers": {
+                "deskguard-mcp": {
+                    "command": venv_python,
+                    "args": stdio_args,
+                }
+            }
+        }
+        print(json.dumps(payload, indent=2))
+        return 0
 
     url = parsed.url.strip()
     split = urllib.parse.urlsplit(url)
