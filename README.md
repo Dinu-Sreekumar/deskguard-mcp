@@ -16,7 +16,10 @@ AI harnesses (**Claude Code**, **Cursor**, **Cline**, **Roo Code**, **Antigravit
 
 Paste this prompt into your agent to install and register DeskGuard-MCP automatically:
 
-> Install DeskGuard-MCP from https://github.com/Dinu-Sreekumar/deskguard-mcp using its unprivileged installer (`install.sh` on Linux/macOS or `install.ps1` on Windows), skip standalone model/API-key setup, start the MCP server (`scripts/dev.py serve`), read the connection config from `scripts/dev.py mcp-config`, and register it as an MCP server for me.
+
+```bash
+Install DeskGuard-MCP from https://github.com/Dinu-Sreekumar/deskguard-mcp using its unprivileged installer (`install.sh` on Linux/macOS or `install.ps1` on Windows), skip standalone model/API-key setup, start the MCP server (`scripts/dev.py serve`), read the connection config from `scripts/dev.py mcp-config`, and register it as an MCP server for me.
+```
 
 Or register it manually after starting the server (`scripts/dev.py serve`):
 
