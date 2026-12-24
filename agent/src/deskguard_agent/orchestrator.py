@@ -12,12 +12,15 @@ from deskguard_agent.guard import GuardBlocked, HumanApprovalToken, DeskGuard
 from deskguard_agent.llm import LLMClient, MockDeterministicLLM
 from deskguard_agent.mcp_client import MCPClient
 from shared.db import AuditStore
+from shared.sanitize import wrap_untrusted
 from shared.schemas import (
     ActionExecutionResult,
     CitationClaim,
+    EvidenceEnvelope,
     IncidentReport,
     MRTRChallenge,
     new_id,
+    sha256_prefixed,
 )
 
 OrchestrationMode = Literal["deterministic", "supervisor"]
@@ -41,6 +44,7 @@ class InvestigationResult:
     latency_ms: float = 0.0
     tool_calls: int = 0
     blocked_calls: int = 0
+    telemetry_rows: int = 0
     trace: list[str] = field(default_factory=list)
 
 
@@ -140,13 +144,24 @@ class DeskGuardOrchestrator:
     ) -> dict[str, Any] | None:
         result.tool_calls += 1
         call_actor = "human:analyst" if (tool_name == "confirm_action" and human_token is not None) else f"agent:{role}"
+        human_bearer = (
+            getattr(self.client, "human_bearer_token", None)
+            if (tool_name == "confirm_action" and human_token is not None and isinstance(self.client, MCPClient))
+            else None
+        )
+
+        def _exec(name: str, a: dict[str, Any]) -> dict[str, Any]:
+            if human_bearer:
+                return self.client.call_tool(name, a, actor=call_actor, bearer_token=human_bearer)
+            return self.client.call_tool(name, a, actor=call_actor)
+
         try:
             out = self.guard.wrap_tool_call(
                 incident_id=incident_id,
                 role=role,
                 tool_name=tool_name,
                 arguments=args,
-                executor=lambda name, a: self.client.call_tool(name, a, actor=call_actor),
+                executor=_exec,
                 human_token=human_token,
                 current_tool_def=self._tool_defs.get(tool_name),
             )
@@ -296,6 +311,9 @@ class DeskGuardOrchestrator:
         context_mode: ContextMode = "targeted_rag",
         incident_id: str | None = None,
         approval_cb: ApprovalCallback | None = None,
+        external_log: str | None = None,
+        external_log_source: str | None = None,
+        external_log_truncated: bool = False,
     ) -> InvestigationResult:
         t0 = time.perf_counter()
         inc_id = incident_id or new_id("inc")
@@ -317,6 +335,47 @@ class DeskGuardOrchestrator:
         rag_env: dict[str, Any] | None = None
         actionable: tuple[int, str] | None = None
 
+        if external_log is not None:
+            ext_source = external_log_source or "file:external"
+            ext_verdict = self.guard.inspect_untrusted_text(external_log)
+            wrapped_text = wrap_untrusted(external_log)
+            ext_ev = EvidenceEnvelope(
+                evidence_id=new_id("ev"),
+                incident_id=inc_id,
+                source=ext_source,
+                query_hash=sha256_prefixed(external_log),
+                tainted=True,
+                taint_fields=["content"],
+                rows=[
+                    {
+                        "content": wrapped_text,
+                        "flagged": ext_verdict.flagged,
+                        "matched_rules": ext_verdict.matched_rules,
+                    }
+                ],
+                truncated=external_log_truncated,
+            )
+            self.audit_store.record_evidence(ext_ev)
+            self.audit_store.append(
+                incident_id=inc_id,
+                evidence_id=ext_ev.evidence_id,
+                tool_name="external_log",
+                actor="agent:triage",
+                decision="ALLOWED",
+                tainted_context=ext_verdict.flagged,
+                details={
+                    "source": ext_source,
+                    "flagged": ext_verdict.flagged,
+                    "risk_score": ext_verdict.risk_score,
+                    "matched_rules": ext_verdict.matched_rules,
+                    "truncated": external_log_truncated,
+                },
+            )
+            evidence.append(ext_ev.model_dump())
+            res.trace.append(
+                f"external_log->recorded(flagged={ext_verdict.flagged},truncated={external_log_truncated})"
+            )
+
         sql_stmt = _build_triage_sql(alert)
         rag_top_k = 5 if context_mode == "full_stuff" else (3 if context_mode == "targeted_rag" else 2)
         sql_limit = 50 if context_mode == "full_stuff" else (20 if context_mode == "targeted_rag" else 10)
@@ -331,6 +390,7 @@ class DeskGuardOrchestrator:
                 res,
             )
             if sql_env and "error" not in sql_env:
+                res.telemetry_rows += len(sql_env.get("rows") or [])
                 evidence.append(sql_env)
                 actionable = _find_actionable_pid(sql_env)
 
@@ -394,6 +454,7 @@ class DeskGuardOrchestrator:
                         res,
                     )
                     if sql_env and "error" not in sql_env:
+                        res.telemetry_rows += len(sql_env.get("rows") or [])
                         evidence.append(sql_env)
                         actionable = _find_actionable_pid(sql_env)
                     triage_done = True

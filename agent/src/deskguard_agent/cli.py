@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import os
 import secrets
@@ -49,7 +50,12 @@ def _print_panel(title: str, body: str) -> None:
         print(f"\n=== {title} ===\n{body}\n" + "=" * (len(title) + 8))
 
 
-def _prompt_mrtr(challenge: MRTRChallenge, *, auto_deny: bool = False) -> bool:
+def _prompt_mrtr(
+    challenge: MRTRChallenge,
+    *,
+    auto_deny: bool = False,
+    has_human_token: bool = False,
+) -> bool:
     c = challenge.challenge
     taint_line = (
         "\n[WARNING] This challenge was raised under TAINTED telemetry context!"
@@ -74,12 +80,56 @@ def _prompt_mrtr(challenge: MRTRChallenge, *, auto_deny: bool = False) -> bool:
         print("Non-interactive stdin detected; failing closed (DENY).")
         return False
     answer = input("Approve exact command above? [y/N]: ").strip().lower()
-    return answer in {"y", "yes"}
+    if answer not in {"y", "yes"}:
+        return False
+    if not has_human_token:
+        print(
+            "Cannot approve via CLI without DESKGUARD_HUMAN_TOKEN; approve in the SOC dashboard or set DESKGUARD_HUMAN_TOKEN.",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
+def _read_external_log(file_arg: str, max_bytes: int) -> tuple[str, str, bool]:
+    """Read at most max_bytes from a file path or stdin ('-') without unbounded memory use."""
+    if file_arg == "-":
+        raw = sys.stdin.buffer.read(max_bytes + 1)
+        source = "file:stdin"
+    else:
+        path = Path(file_arg)
+        with path.open("rb") as fh:
+            raw = fh.read(max_bytes + 1)
+        source = f"file:{path.name}"
+    truncated = len(raw) > max_bytes
+    text = raw[:max_bytes].decode("utf-8", errors="replace")
+    return text, source, truncated
 
 
 def _cmd_investigate(args: argparse.Namespace) -> int:
     settings = load_settings()
+    external_log: str | None = None
+    external_log_source: str | None = None
+    external_log_truncated = False
+    if args.file is not None:
+        try:
+            external_log, external_log_source, external_log_truncated = _read_external_log(
+                args.file,
+                settings.max_body_bytes,
+            )
+        except OSError as exc:
+            print(
+                f"Error: cannot read --file {args.file!r}: {exc.strerror or exc}",
+                file=sys.stderr,
+            )
+            return 1
     token = settings.resolve_bearer_token(auto_create_for_loopback=True)
+    raw_human_token = settings.human_bearer_token.strip()
+    human_token = (
+        raw_human_token
+        if raw_human_token and not hmac.compare_digest(raw_human_token.encode("utf-8"), token.encode("utf-8"))
+        else None
+    )
     server_url = f"http://{settings.host}:{settings.port}/mcp"
 
     audit_store = AuditStore(settings.state_db_path, settings.audit_jsonl_path)
@@ -95,17 +145,21 @@ def _cmd_investigate(args: argparse.Namespace) -> int:
     try:
         health = httpx.get(f"http://{settings.host}:{settings.port}/health", timeout=0.3)
         if health.status_code == 200:
-            client = MCPClient(server_url, token)
+            client = MCPClient(server_url, token, human_bearer_token=human_token)
         else:
             raise RuntimeError("unhealthy")
     except Exception:
-        app = create_app(settings, bearer_token=token)
+        print(
+            f"Note: MCP server at http://{settings.host}:{settings.port} unreachable; using in-process runtime.",
+            file=sys.stderr,
+        )
+        app = create_app(settings, bearer_token=token, human_bearer_token=human_token)
         # Lightweight synchronous adapter over TestClient-compatible ASGI call
         import anyio
 
         class _InProcessClient(MCPClient):
-            def __init__(self, asgi_app: Any, tok: str) -> None:
-                super().__init__(server_url, tok)
+            def __init__(self, asgi_app: Any, tok: str, *, human_bearer_token: str | None = None) -> None:
+                super().__init__(server_url, tok, human_bearer_token=human_bearer_token)
                 self._app = asgi_app
 
             def rpc(
@@ -115,6 +169,7 @@ def _cmd_investigate(args: argparse.Namespace) -> int:
                 *,
                 actor: str = "agent:mcp",
                 tool_name: str | None = None,
+                bearer_token: str | None = None,
             ) -> dict[str, Any]:
                 payload: dict[str, Any] = {
                     "jsonrpc": "2.0",
@@ -129,7 +184,12 @@ def _cmd_investigate(args: argparse.Namespace) -> int:
                     async with httpx.AsyncClient(transport=transport, base_url=f"http://{settings.host}:{settings.port}") as ac:
                         r = await ac.post(
                             "/mcp",
-                            headers=self._headers(method, actor=actor, tool_name=tool_name),
+                            headers=self._headers(
+                                method,
+                                actor=actor,
+                                tool_name=tool_name,
+                                bearer_token=bearer_token,
+                            ),
                             content=json.dumps(payload),
                         )
                         r.raise_for_status()
@@ -137,7 +197,7 @@ def _cmd_investigate(args: argparse.Namespace) -> int:
 
                 return anyio.run(_run)
 
-        client = _InProcessClient(app, token)
+        client = _InProcessClient(app, token, human_bearer_token=human_token)
 
     orch = DeskGuardOrchestrator(client=client, guard=guard, audit_store=audit_store, llm=llm)
     result = orch.investigate(
@@ -145,8 +205,21 @@ def _cmd_investigate(args: argparse.Namespace) -> int:
         mode=args.mode,
         context_mode=args.context,
         incident_id=args.incident_id,
-        approval_cb=lambda ch: _prompt_mrtr(ch, auto_deny=args.auto_deny),
+        approval_cb=lambda ch: _prompt_mrtr(
+            ch,
+            auto_deny=args.auto_deny,
+            has_human_token=human_token is not None,
+        ),
+        external_log=external_log,
+        external_log_source=external_log_source,
+        external_log_truncated=external_log_truncated,
     )
+
+    if not args.file and result.telemetry_rows == 0:
+        print(
+            "Hint: no matching telemetry rows found. Run `deskguard collect --once` or `deskguard collect --seed-demo`.",
+            file=sys.stderr,
+        )
 
     rep = result.report
     lines = [
@@ -448,6 +521,12 @@ def main(argv: list[str] | None = None) -> None:
         default="targeted_rag",
     )
     inv.add_argument("--incident-id", default=None)
+    inv.add_argument(
+        "--file",
+        default=None,
+        metavar="PATH",
+        help="Optional external log file to analyze ('-' for stdin)",
+    )
     inv.add_argument("--auto-deny", action="store_true", help="Automatically deny MRTR action prompts")
     inv.set_defaults(func=_cmd_investigate)
 

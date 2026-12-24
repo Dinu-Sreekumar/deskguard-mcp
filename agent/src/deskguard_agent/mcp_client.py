@@ -18,12 +18,16 @@ class MCPClient:
         url: str,
         bearer_token: str,
         *,
+        human_bearer_token: str | None = None,
         transport: httpx.BaseTransport | httpx.AsyncBaseTransport | None = None,
         timeout: float = 15.0,
         mirror_headers: bool = True,
     ) -> None:
         self.url = url.rstrip("/")
         self.bearer_token = bearer_token
+        self.human_bearer_token: str | None = (
+            human_bearer_token.strip() or None if human_bearer_token is not None else None
+        )
         self.transport = transport
         self.timeout = timeout
         self.mirror_headers = mirror_headers
@@ -33,9 +37,16 @@ class MCPClient:
         self._seq += 1
         return self._seq
 
-    def _headers(self, method: str, actor: str = "agent:mcp", tool_name: str | None = None) -> dict[str, str]:
+    def _headers(
+        self,
+        method: str,
+        actor: str = "agent:mcp",
+        tool_name: str | None = None,
+        bearer_token: str | None = None,
+    ) -> dict[str, str]:
+        token = self.bearer_token if bearer_token is None else bearer_token
         headers = {
-            "Authorization": f"Bearer {self.bearer_token}",
+            "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
             "Accept": "application/json",
             "X-DeskGuard-Actor": actor,
@@ -54,6 +65,7 @@ class MCPClient:
         *,
         actor: str = "agent:mcp",
         tool_name: str | None = None,
+        bearer_token: str | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "jsonrpc": "2.0",
@@ -70,7 +82,12 @@ class MCPClient:
         with httpx.Client(**client_kwargs) as client:
             resp = client.post(
                 self.url,
-                headers=self._headers(method, actor=actor, tool_name=tool_name),
+                headers=self._headers(
+                    method,
+                    actor=actor,
+                    tool_name=tool_name,
+                    bearer_token=bearer_token,
+                ),
                 content=json.dumps(payload),
             )
             resp.raise_for_status()
@@ -96,12 +113,21 @@ class MCPClient:
         arguments: dict[str, Any],
         *,
         actor: str = "agent:mcp",
+        bearer_token: str | None = None,
     ) -> dict[str, Any]:
+        if name == "confirm_action" and bearer_token is None:
+            return {
+                "error": {
+                    "code": "FORBIDDEN",
+                    "message": "confirm_action requires an explicit human bearer token",
+                }
+            }
         data = self.rpc(
             "tools/call",
             {"name": name, "arguments": arguments},
             actor=actor,
             tool_name=name,
+            bearer_token=bearer_token,
         )
         result = data.get("result", {})
         structured = result.get("structuredContent")
