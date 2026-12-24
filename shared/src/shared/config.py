@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import getpass
 import ipaddress
 import os
 import secrets
+import shutil
+import subprocess
 import warnings
 from pathlib import Path
 from typing import Any, Literal
@@ -17,23 +20,85 @@ VERSION = "0.1.0"
 MCP_PROTOCOL_VERSION = "2026-07-28"
 
 
-def _xdg_path(env_var: str, fallback_rel: str) -> Path:
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _xdg_path(
+    env_var: str,
+    fallback_rel: str,
+    *,
+    win_env_var: str | None = None,
+    win_fallback_rel: str | None = None,
+) -> Path:
     raw = os.environ.get(env_var, "").strip()
     if raw:
         return Path(raw).expanduser() / APP_NAME
+    if _is_windows() and win_env_var and win_fallback_rel:
+        win_raw = os.environ.get(win_env_var, "").strip()
+        if win_raw:
+            return Path(win_raw).expanduser() / APP_NAME
+        return Path.home() / win_fallback_rel / APP_NAME
     return Path.home() / fallback_rel / APP_NAME
 
 
 def data_dir() -> Path:
-    return _xdg_path("XDG_DATA_HOME", ".local/share")
+    return _xdg_path(
+        "XDG_DATA_HOME",
+        ".local/share",
+        win_env_var="LOCALAPPDATA",
+        win_fallback_rel="AppData/Local",
+    )
 
 
 def config_dir() -> Path:
-    return _xdg_path("XDG_CONFIG_HOME", ".config")
+    return _xdg_path(
+        "XDG_CONFIG_HOME",
+        ".config",
+        win_env_var="APPDATA",
+        win_fallback_rel="AppData/Roaming",
+    )
 
 
 def state_dir() -> Path:
-    return _xdg_path("XDG_STATE_HOME", ".local/state")
+    return _xdg_path(
+        "XDG_STATE_HOME",
+        ".local/state",
+        win_env_var="LOCALAPPDATA",
+        win_fallback_rel="AppData/Local",
+    )
+
+
+def restrict_file_permissions(path: Path) -> None:
+    target = Path(path)
+    if _is_windows():
+        icacls = shutil.which("icacls")
+        if not icacls:
+            return
+        user = os.environ.get("USERNAME", "").strip() or getpass.getuser()
+        if not user:
+            return
+        domain = os.environ.get("USERDOMAIN", "").strip()
+        principal = f"{domain}\\{user}" if domain else user
+        grant = f"{principal}:(OI)(CI)F" if target.is_dir() else f"{principal}:F"
+        try:
+            subprocess.run(
+                [icacls, str(target), "/inheritance:r", "/grant:r", grant],
+                shell=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5.0,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return
+    try:
+        os.chmod(target, 0o600)
+    except OSError:
+        pass
 
 
 def ensure_dirs(
@@ -234,10 +299,7 @@ class DeskGuardSettings(BaseModel):
             ensure_dirs()
             tok = f"dgmc_{secrets.token_urlsafe(32)}"
             token_file.write_text(tok + "\n", encoding="utf-8")
-            try:
-                os.chmod(token_file, 0o600)
-            except OSError:
-                pass
+            restrict_file_permissions(token_file)
             return tok
 
         raise RuntimeError(

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import sqlite3
@@ -11,7 +10,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
-from urllib.parse import quote
+
+from shared.config import restrict_file_permissions
 
 from shared.schemas import (
     AuditDecision,
@@ -104,11 +104,33 @@ def _ensure_parent(path: Path) -> None:
 
 def _chmod_0600(path: Path) -> None:
     for candidate in (path, Path(f"{path}-wal"), Path(f"{path}-shm")):
+        if candidate.is_file():
+            restrict_file_permissions(candidate)
+
+
+@contextmanager
+def _jsonl_file_lock(fd: int) -> Iterator[None]:
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
         try:
-            if candidate.is_file():
-                os.chmod(candidate, 0o600)
-        except OSError:
-            pass
+            yield
+        finally:
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 def init_telemetry_db(path: Path) -> Path:
@@ -169,7 +191,7 @@ class AuditStore:
     def _connect(self, *, read_only: bool = False) -> sqlite3.Connection:
         if read_only:
             resolved = self.state_db_path.resolve()
-            uri = f"file:{quote(resolved.as_posix(), safe='/')}?mode=ro"
+            uri = f"{resolved.as_uri()}?mode=ro"
             conn = sqlite3.connect(uri, uri=True, timeout=5.0)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA query_only = ON;")
@@ -189,19 +211,19 @@ class AuditStore:
             return
         _ensure_parent(self.audit_jsonl_path)
         lock_path = self.audit_jsonl_path.with_name(f"{self.audit_jsonl_path.name}.lock")
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        is_new = not lock_path.exists()
+        fd = os.open(
+            lock_path,
+            os.O_CREAT | os.O_RDWR | getattr(os, "O_BINARY", 0),
+            0o600,
+        )
+        if os.name != "nt" or is_new:
+            restrict_file_permissions(lock_path)
         try:
-            os.chmod(lock_path, 0o600)
-        except OSError:
-            pass
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            yield
+            with _jsonl_file_lock(fd):
+                yield
         finally:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-            finally:
-                os.close(fd)
+            os.close(fd)
 
     def _compute_entry_hash(
         self,
@@ -293,7 +315,8 @@ class AuditStore:
                     raise
                 finally:
                     conn.close()
-                _chmod_0600(self.state_db_path)
+                if os.name != "nt":
+                    _chmod_0600(self.state_db_path)
 
                 entry = AuditEntry(
                     id=entry_id,
@@ -317,13 +340,19 @@ class AuditStore:
         record = entry.model_dump()
         if details:
             record["details"] = details
+        is_new = not self.audit_jsonl_path.exists()
         line_bytes = (canonical_json(record) + "\n").encode("utf-8")
-        fd = os.open(self.audit_jsonl_path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+        fd = os.open(
+            self.audit_jsonl_path,
+            os.O_CREAT | os.O_APPEND | os.O_WRONLY | getattr(os, "O_BINARY", 0),
+            0o600,
+        )
         try:
             os.write(fd, line_bytes)
         finally:
             os.close(fd)
-        _chmod_0600(self.audit_jsonl_path)
+        if os.name != "nt" or is_new:
+            restrict_file_permissions(self.audit_jsonl_path)
 
     def _append_jsonl(self, entry: AuditEntry, details: dict[str, Any] | None = None) -> None:
         assert self.audit_jsonl_path is not None

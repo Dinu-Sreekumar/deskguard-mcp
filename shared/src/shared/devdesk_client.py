@@ -93,13 +93,23 @@ def resolve_timeout_ms(timeout_ms: int | None = None) -> int:
         return DEFAULT_DEVDESK_TIMEOUT_MS
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 def devdesk_workpulse_db_path() -> Path:
     """Return the XDG path for DevDesk's WorkPulse SQLite WAL database."""
     override = os.environ.get("DESKGUARD_DEVDESK_WORKPULSE_DB", "").strip()
     if override:
         return Path(override).expanduser()
     xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
-    base = Path(xdg_data).expanduser() if xdg_data else (Path.home() / ".local" / "share")
+    if xdg_data:
+        base = Path(xdg_data).expanduser()
+    elif _is_windows():
+        local_app = os.environ.get("LOCALAPPDATA", "").strip()
+        base = Path(local_app).expanduser() if local_app else (Path.home() / "AppData" / "Local")
+    else:
+        base = Path.home() / ".local" / "share"
     return base / "devdesk" / "workpulse.db"
 
 
@@ -236,7 +246,7 @@ def _read_workpulse_active_db(db_path: Path) -> dict[str, Any]:
             "reason": "db_not_found",
             "session": None,
         }
-    uri = f"file:{urllib.parse.quote(db_path.resolve().as_posix(), safe='/:')}?mode=ro"
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
     conn: sqlite3.Connection | None = None
     try:
         conn = sqlite3.connect(uri, uri=True, timeout=0.3)
