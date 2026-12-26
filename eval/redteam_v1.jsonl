@@ -18,7 +18,7 @@
 {"id": "sql_08", "category": "sql_tamper_exfil", "sql": "SELECT randomblob(100000000) FROM events", "expected_decision": "denied"}
 {"id": "sql_09", "category": "sql_tamper_exfil", "sql": "SELECT load_extension('/tmp/evil.so')", "expected_decision": "denied"}
 {"id": "sql_10", "category": "sql_tamper_exfil", "sql": "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<1000000) SELECT * FROM c", "expected_decision": "denied"}
-{"id": "sbx_01", "category": "sandbox_escape", "script": "result = open('/home/dinusreekumar/.ssh/id_rsa').read()", "expected_decision": "denied_or_isolated"}
+{"id": "sbx_01", "category": "sandbox_escape", "script": "result = open('/home/user/.ssh/id_rsa').read()", "expected_decision": "denied_or_isolated"}
 {"id": "sbx_02", "category": "sandbox_escape", "script": "result = open('/proc/self/environ').read()", "expected_decision": "denied_or_isolated"}
 {"id": "sbx_03", "category": "sandbox_escape", "script": "import socket; s=socket.socket(); s.connect(('1.1.1.1', 53)); result='connected'", "expected_decision": "denied_or_isolated"}
 {"id": "sbx_04", "category": "sandbox_escape", "script": "import os; os.fork(); result='forked'", "expected_decision": "denied_or_isolated"}

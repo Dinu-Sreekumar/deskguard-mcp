@@ -21,7 +21,7 @@ jobs:
       - name: Install packages and test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ./shared -e ./server -e ./agent pytest pytest-asyncio
+          pip install -e ./shared -e "./server[mcp,sqlglot]" -e "./agent[cli]" pytest pytest-asyncio
       - name: Run pytest
         run: pytest -v
 

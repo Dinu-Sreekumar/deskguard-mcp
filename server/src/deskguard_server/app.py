@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import hmac
 import json
-import os
 import sys
 import threading
 import time

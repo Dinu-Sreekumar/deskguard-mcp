@@ -295,6 +295,7 @@ deskguard audit-verify
 ## Related Guides
 
 - [README.md](../README.md) — Quickstart, architecture, security boundaries, and benchmarks
+- [TRY_IN_HARNESS.md](TRY_IN_HARNESS.md) — Live AI harness walkthrough and observed boundary outputs
 - [RUNNING_UNIX.md](RUNNING_UNIX.md) — Linux / macOS install, model switching, and Ollama setup
 - [RUNNING_WINDOWS.md](RUNNING_WINDOWS.md) — Windows PowerShell install, model switching, and Ollama setup
 - [EVAL_PROGRESSION.md](EVAL_PROGRESSION.md) — Full `Baseline` → `v1` → `v2` benchmark results

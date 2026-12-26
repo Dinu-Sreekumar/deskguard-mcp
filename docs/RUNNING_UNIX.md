@@ -182,6 +182,7 @@ curl -s http://127.0.0.1:8800/health
 | **`mock` mode still active with API key set** | Setting `GEMINI_API_KEY` or `OPENAI_API_KEY` alone does not leave `mock` mode; also set `DESKGUARD_LLM_PROVIDER=openai_compat`, `DESKGUARD_LLM_BASE_URL`, and `DESKGUARD_LLM_MODEL` (or run `scripts/dev.py model`). |
 | **CLI prints in-process fallback notice** | `GET /health` was unreachable within `0.3s`; start `deskguard serve` if you want live SSE events on the dashboard. |
 | **CLI approval denied without human token** | Export a distinct `DESKGUARD_HUMAN_TOKEN`, or approve the nonce in the SOC dashboard. |
+| **`audit-verify` reports `state.db` / `audit.jsonl` mismatch** | Move both files aside together, run one query/investigation, and re-run `audit-verify` (see [TRY_IN_HARNESS.md](TRY_IN_HARNESS.md#4-integrity--audit-verification)). |
 
 ---
 

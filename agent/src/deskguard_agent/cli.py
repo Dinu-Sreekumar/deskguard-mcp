@@ -467,15 +467,16 @@ def _cmd_token_rotate(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
 
+    perm_label = "per-user NTFS ACL" if _is_windows() else "mode 0600"
     if args.print_token:
         print(
-            f"Rotated bearer token at {token_path} (mode 0600). Restart deskguard serve to apply.",
+            f"Rotated bearer token at {token_path} ({perm_label}). Restart deskguard serve to apply.",
             file=sys.stderr,
         )
         print(new_token)
     else:
         print(
-            f"Rotated bearer token at {token_path} (mode 0600). Restart deskguard serve to apply."
+            f"Rotated bearer token at {token_path} ({perm_label}). Restart deskguard serve to apply."
         )
     return 0
 

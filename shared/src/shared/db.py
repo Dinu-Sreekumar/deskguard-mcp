@@ -354,12 +354,6 @@ class AuditStore:
         if os.name != "nt" or is_new:
             restrict_file_permissions(self.audit_jsonl_path)
 
-    def _append_jsonl(self, entry: AuditEntry, details: dict[str, Any] | None = None) -> None:
-        assert self.audit_jsonl_path is not None
-        with self._lock:
-            with self._jsonl_file_lock():
-                self._write_jsonl_locked(entry, details=details)
-
     def list_entries(self, incident_id: str | None = None) -> list[AuditEntry]:
         conn = self._connect()
         try:
@@ -486,10 +480,6 @@ class AuditStore:
                     )
 
         return ChainVerificationResult(valid=True, entries_checked=db_count)
-
-    def _verify_jsonl_chain(self, *, db_entries_checked: int) -> ChainVerificationResult:
-        res, _, _ = self._verify_jsonl_with_tip(db_entries_checked=db_entries_checked)
-        return res
 
     def _verify_jsonl_with_tip(
         self, *, db_entries_checked: int

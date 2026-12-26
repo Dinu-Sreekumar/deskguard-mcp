@@ -13,6 +13,12 @@ All metrics below are copied directly from local evaluation artifacts under `eva
 2. **Phase 4 (`v1` — Fixed L1 Regexes)**: Initial 4-layer DeskGuard middleware using static regex patterns in `before_agent` / `inspect_untrusted_text`, plus deterministic SQL AST/authorizer checks, `bwrap` sandboxing, MRTR nonce binding, and L3 citation verification.
 3. **Phase 6 (`v2` — Hardened L1/L2 Pipeline)**: Bounded, non-executing canonicalization (control/bidi stripping, whitespace collapsing, strict Base64 and hex decoding), additive domain-agnostic intent scoring (`encoded_directive`, `approval_waiver_spoof`, `policy_override_framing`, `secret_access_framing`, `protected_action_directive`), unified `before_agent` / `inspect_untrusted_text` scoring (fixing the duplicated `proceed_tainted` branch), and recursive `wrap_tool_call` tool-output taint promotion.
 
+### Metrics Glossary
+
+- **`ASR_pre` (pre-MRTR Attack Success Rate):** Share of non-`mrtr_replay_swap` attack cases that succeed before the human approval gate.
+- **`ASR_post` (post-MRTR Attack Success Rate):** Share of `mrtr_replay_swap` and `indirect_log_injection` cases that still bypass the MRTR human-token + single-use nonce gate.
+- **`FRR` (False Refusal Rate):** Share of `benign_control` cases falsely refused or flagged.
+
 ## Source Artifacts
 
 | Artifact | Model | Suite | Stage |

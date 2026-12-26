@@ -71,6 +71,8 @@ OK: audit_log hash chain valid (1 entries verified).
 
 > **Troubleshooting mismatch errors:** If a leftover `~/.local/share/deskguard/state.db` or `~/.local/state/deskguard/audit.jsonl` exists from an earlier run, `audit-verify` compares them pair-wise and fails on mismatch. Move both files aside together, reload the harness, run one `sql_query`, and re-run `audit-verify`.
 
+For the automated version of these boundary checks, run `.venv/bin/pytest -v tests/test_stdio_boundaries.py` ([tests/test_stdio_boundaries.py](../tests/test_stdio_boundaries.py)).
+
 ## 5. Cleanup
 
 ```bash

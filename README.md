@@ -95,6 +95,7 @@ irm https://raw.githubusercontent.com/Dinu-Sreekumar/deskguard-mcp/main/uninstal
 ## Docs
 
 - [docs/CLI.md](docs/CLI.md) — Command-by-command reference, examples, and workflows
+- [docs/TRY_IN_HARNESS.md](docs/TRY_IN_HARNESS.md) — Live AI harness walkthrough and observed boundary outputs
 - [docs/RUNNING_UNIX.md](docs/RUNNING_UNIX.md) — Linux / macOS setup, models, Ollama, and troubleshooting
 - [docs/RUNNING_WINDOWS.md](docs/RUNNING_WINDOWS.md) — Windows PowerShell setup, models, Ollama, and troubleshooting
 - [docs/EVAL_PROGRESSION.md](docs/EVAL_PROGRESSION.md) — Full evaluation progression, metrics, and breakdowns
