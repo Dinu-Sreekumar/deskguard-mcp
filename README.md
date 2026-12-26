@@ -18,6 +18,8 @@ Install DeskGuard-MCP from https://github.com/Dinu-Sreekumar/deskguard-mcp using
 
 For manual `stdio` or HTTP registration, see [docs/RUNNING_UNIX.md](docs/RUNNING_UNIX.md) (Linux/macOS) or [docs/RUNNING_WINDOWS.md](docs/RUNNING_WINDOWS.md) (Windows).
 
+- Hands-on Antigravity walkthrough and observed boundary outputs: [docs/TRY_IN_HARNESS.md](docs/TRY_IN_HARNESS.md)
+
 ### Option 2: Run Standalone (Built-in Agent & SOC Dashboard)
 
 No `sudo` or Administrator rights required.
