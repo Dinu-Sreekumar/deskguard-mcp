@@ -1,6 +1,6 @@
 """End-to-end pytest regression suite for DeskGuard-MCP over live stdio.
 
-Mirrors the live Antigravity boundary checks documented in docs/TRY_IN_HARNESS.md
+Mirrors the live AI harness boundary checks documented in docs/TRY_IN_HARNESS.md
 while keeping all SQLite/audit/XDG state strictly isolated inside tmp_path.
 """
 

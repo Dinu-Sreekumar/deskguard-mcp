@@ -93,7 +93,7 @@ deskguard serve [--transport {http,stdio}] [--host HOST] [--port PORT]
 
 **Why it exists (and when to use it)**
 
-Use `serve` when connecting an external AI harness (Claude Code, Cursor, Cline, Roo Code, Antigravity) or powering the React SOC dashboard. It is separate from `investigate` because it exposes the guarded tool plane without running the built-in orchestrator loop.
+Use `serve` when connecting an external AI harness (Claude Code, Cursor, Cline, Roo Code, or any other MCP client) or powering the React SOC dashboard. It is separate from `investigate` because it exposes the guarded tool plane without running the built-in orchestrator loop.
 
 **Examples & what to expect**
 

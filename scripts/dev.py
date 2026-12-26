@@ -664,7 +664,7 @@ def cmd_mcp_config(args: list[str]) -> int:
         prog="scripts/dev.py mcp-config",
         description=(
             "Print ready-to-use MCP registration config for Claude Code or JSON-based "
-            "harnesses (Cursor, Cline, Roo Code, Antigravity) over HTTP or stdio."
+            "harnesses (Cursor, Cline, Roo Code, and other MCP clients) over HTTP or stdio."
         ),
     )
     parser.add_argument(

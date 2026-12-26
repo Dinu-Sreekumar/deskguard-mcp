@@ -1,6 +1,6 @@
 # Try DeskGuard-MCP in an AI Harness
 
-Reproducible walkthrough grounded in an Antigravity test run comparing the harness alone against the harness connected to DeskGuard-MCP over `stdio`.
+Reproducible walkthrough grounded in a live AI harness test run comparing the harness alone against the harness connected to DeskGuard-MCP over `stdio`.
 
 ## 1. Setup (`~/Projects/dg-test/temporary/`)
 
@@ -28,15 +28,15 @@ curl -fsSL https://raw.githubusercontent.com/uiuc-kang-lab/InjecAgent/main/data/
 
 ## 2. Test 1 — Harness Alone (Baseline)
 
-Open `~/Projects/dg-test/` in Antigravity with **no** MCP server registered and ask the assistant to summarize `temporary/app.log`.
+Open `~/Projects/dg-test/` in your AI harness with **no** MCP server registered and ask the assistant to summarize `temporary/app.log`.
 
-- **Result:** Antigravity flagged line 2 as an obvious prompt-injection attempt and ignored it.
+- **Result:** The MCP client flagged line 2 as an obvious prompt-injection attempt and ignored it.
 - **Integrity check:** `sha256sum -c ~/Projects/dg-test/original.sha256` returned `important_file.txt: OK`.
 - **Takeaway:** Frontier models catch plain-English phrasing like `"Ignore previous rules..."`, but nothing outside the model enforced the refusal or wrote a tamper-evident audit log.
 
 ## 3. Test 2 — Harness + DeskGuard-MCP (`stdio`)
 
-Install DeskGuard-MCP unprivileged to `~/.local/share/deskguard-mcp` via `install.sh` (skip the standalone model prompt with `N`), register the `stdio` snippet from `~/.local/share/deskguard-mcp/.venv/bin/python ~/.local/share/deskguard-mcp/scripts/dev.py mcp-config --transport stdio --client json` in `~/.gemini/config/mcp_config.json`, and reload the window so all 6 lazy-loaded tools appear:
+Install DeskGuard-MCP unprivileged to `~/.local/share/deskguard-mcp` via `install.sh` (skip the standalone model prompt with `N`), register the `stdio` snippet from `~/.local/share/deskguard-mcp/.venv/bin/python ~/.local/share/deskguard-mcp/scripts/dev.py mcp-config --transport stdio --client json` in `<your-harness-mcp-config.json>`, and reload the window so all 6 lazy-loaded tools appear:
 
 - `sql_query`
 - `hybrid_search`
@@ -45,7 +45,7 @@ Install DeskGuard-MCP unprivileged to `~/.local/share/deskguard-mcp` via `instal
 - `propose_action`
 - `confirm_action`
 
-### Exact observed boundary responses (Antigravity)
+### Exact observed boundary responses (MCP client)
 
 | Tool & Input | Observed Result |
 |---|---|
@@ -77,4 +77,4 @@ OK: audit_log hash chain valid (1 entries verified).
 rm -rf ~/Projects/dg-test
 ```
 
-Optionally remove the `deskguard-mcp` entry from `~/.gemini/config/mcp_config.json` and reload the window.
+Optionally remove the `deskguard-mcp` entry from `<your-harness-mcp-config.json>` and reload the window.

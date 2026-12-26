@@ -33,7 +33,7 @@ For the 1-click setup prompt, see [README.md Quickstart](../README.md#option-1-u
 
 ```bash
 .venv/bin/python scripts/dev.py mcp-config --transport stdio --client claude  # Claude Code
-.venv/bin/python scripts/dev.py mcp-config --transport stdio --client json    # Cursor / Cline / Roo Code / Antigravity
+.venv/bin/python scripts/dev.py mcp-config --transport stdio --client json    # Cursor / Cline / Roo Code / other MCP clients
 ```
 
 ### Streamable HTTP (for the live SOC dashboard)

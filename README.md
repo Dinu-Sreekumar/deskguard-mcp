@@ -10,7 +10,7 @@ Logs & Telemetry -> Prompt/Tool Guard -> Sandbox / Read-Only SQL -> Human Approv
 
 ### Option 1: Use with your AI Harness (No API key needed)
 
-Claude Code, Cursor, Cline, Roo Code, and Antigravity bring their own LLM and only need DeskGuard-MCP as a guarded local MCP server. Paste this prompt into your agent:
+Claude Code, Cursor, Cline, Roo Code, and other MCP-compatible AI harnesses bring their own LLM and only need DeskGuard-MCP as a guarded local MCP server. Paste this prompt into your agent:
 
 ```text
 Install DeskGuard-MCP from https://github.com/Dinu-Sreekumar/deskguard-mcp using its unprivileged installer (install.sh on Linux/macOS or install.ps1 on Windows), skip standalone model/API-key setup, read the stdio connection config from scripts/dev.py mcp-config --transport stdio, and register it as an MCP server for me.
@@ -18,7 +18,7 @@ Install DeskGuard-MCP from https://github.com/Dinu-Sreekumar/deskguard-mcp using
 
 For manual `stdio` or HTTP registration, see [docs/RUNNING_UNIX.md](docs/RUNNING_UNIX.md) (Linux/macOS) or [docs/RUNNING_WINDOWS.md](docs/RUNNING_WINDOWS.md) (Windows).
 
-- Hands-on Antigravity walkthrough and observed boundary outputs: [docs/TRY_IN_HARNESS.md](docs/TRY_IN_HARNESS.md)
+- Hands-on AI harness walkthrough and observed boundary outputs: [docs/TRY_IN_HARNESS.md](docs/TRY_IN_HARNESS.md)
 
 ### Option 2: Run Standalone (Built-in Agent & SOC Dashboard)
 
