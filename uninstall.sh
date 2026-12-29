@@ -174,7 +174,7 @@ is_deskguard_checkout() {
 has_deskguard_remnant() {
   local dir="$1"
   local name=""
-  for name in scripts server agent shared dashboard .venv .demo; do
+  for name in scripts server agent shared .venv .demo; do
     if [ -e "$dir/$name" ]; then
       return 0
     fi

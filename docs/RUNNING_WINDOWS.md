@@ -29,14 +29,14 @@ For the 1-click setup prompt, see [README.md Quickstart](../README.md#option-1-u
 
 ### Zero-daemon `stdio` (no port `8800`, no bearer token)
 
-`confirm_action` always fails closed (`FORBIDDEN`) over `stdio` because there is no separate human credential; human approvals stay on the SOC dashboard or a human-credential HTTP endpoint.
+`confirm_action` always fails closed (`FORBIDDEN`) over `stdio` because there is no separate human credential; human approvals require a distinct `DESKGUARD_HUMAN_TOKEN` over HTTP `POST /mcp`.
 
 ```powershell
 .venv\Scripts\python.exe scripts\dev.py mcp-config --transport stdio --client claude  # Claude Code
 .venv\Scripts\python.exe scripts\dev.py mcp-config --transport stdio --client json    # Cursor / Cline / Roo Code / other MCP clients
 ```
 
-### Streamable HTTP (for the live SOC dashboard)
+### Streamable HTTP (for HTTP MCP clients)
 
 Start the server first (auto-creates `%APPDATA%\deskguard\token` with a per-user NTFS ACL), then generate the authenticated config:
 
@@ -49,14 +49,12 @@ Pass `--url <url>` if you changed `DESKGUARD_HOST` or `DESKGUARD_PORT` (default 
 
 ---
 
-## 3. Running Standalone (3 PowerShell Windows, Non-Demo)
+## 3. Running Standalone (Non-Demo)
 
 | Component | Default URL |
 |---|---|
 | MCP endpoint | `http://127.0.0.1:8800/mcp` (Bearer auth) |
 | Health check | `http://127.0.0.1:8800/health` (unauthenticated on loopback) |
-| Dashboard API | `http://127.0.0.1:8800/api/*` (Bearer auth) |
-| SOC Dashboard UI | `http://127.0.0.1:5173` (proxies `/api` to `VITE_API_TARGET`) |
 
 **Window 1 — MCP server:**
 
@@ -70,13 +68,7 @@ Pass `--url <url>` if you changed `DESKGUARD_HOST` or `DESKGUARD_PORT` (default 
 .venv\Scripts\deskguard.exe collect --interval 5   # or --once / --seed-demo
 ```
 
-**Window 3 — SOC dashboard:**
-
-```powershell
-npm --prefix dashboard run dev
-```
-
-Open `http://127.0.0.1:5173` and paste your token from:
+The generated loopback token lives at:
 
 ```powershell
 Get-Content "$env:APPDATA\deskguard\token"
@@ -180,8 +172,8 @@ Invoke-RestMethod http://127.0.0.1:8800/health
 | **Missing token** | Start `deskguard serve` once on loopback to auto-create `%APPDATA%\deskguard\token`. |
 | **Sandbox unavailable (`py_analyze` fails closed)** | Install Podman Desktop and run `podman machine init && podman machine start && podman pull docker.io/library/python:3.12-slim`, then re-run `doctor`. |
 | **`mock` mode still active with API key set** | Setting `GEMINI_API_KEY` or `OPENAI_API_KEY` alone does not leave `mock` mode; also set `DESKGUARD_LLM_PROVIDER=openai_compat`, `DESKGUARD_LLM_BASE_URL`, and `DESKGUARD_LLM_MODEL` (or run `scripts\dev.py model`). |
-| **CLI prints in-process fallback notice** | `GET /health` was unreachable within `0.3s`; start `deskguard serve` if you want live SSE events on the dashboard. |
-| **CLI approval denied without human token** | Set a distinct `DESKGUARD_HUMAN_TOKEN`, or approve the nonce in the SOC dashboard. |
+| **CLI prints in-process fallback notice** | `GET /health` was unreachable within `0.3s`; start `deskguard serve` to talk to a running HTTP MCP server instead of the in-process runtime. |
+| **CLI approval denied without human token** | Set a distinct `DESKGUARD_HUMAN_TOKEN` matching your server config before approving actions. |
 | **`audit-verify` reports `state.db` / `audit.jsonl` mismatch** | Move both files aside together, run one query/investigation, and re-run `audit-verify` (see [TRY_IN_HARNESS.md](TRY_IN_HARNESS.md#4-integrity--audit-verification)). |
 
 ---

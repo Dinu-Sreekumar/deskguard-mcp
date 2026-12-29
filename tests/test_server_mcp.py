@@ -119,7 +119,7 @@ class TestServerMCP(unittest.TestCase):
             "/mcp",
             headers={
                 "Authorization": f"Bearer {self.token}",
-                "X-DeskGuard-Actor": "human:dashboard",
+                "X-DeskGuard-Actor": "human:operator",
             },
             json={
                 "jsonrpc": "2.0",
@@ -146,7 +146,7 @@ class TestServerMCP(unittest.TestCase):
             "/mcp",
             headers={
                 "Authorization": f"Bearer {self.token}",
-                "X-DeskGuard-Actor": "human:dashboard",
+                "X-DeskGuard-Actor": "human:operator",
             },
             json={
                 "jsonrpc": "2.0",
@@ -165,14 +165,6 @@ class TestServerMCP(unittest.TestCase):
         )
         self.assertEqual(r_self.status_code, 403)
         self.assertEqual(r_self.json()["error"]["code"], "FORBIDDEN")
-
-        r_dash_agent = req(
-            "POST",
-            f"/api/pending-actions/{challenge['nonce']}/confirm",
-            headers={"Authorization": f"Bearer {self.token}"},
-            json={"incident_id": "inc_spoof", "args_hash": challenge["args_hash"]},
-        )
-        self.assertEqual(r_dash_agent.status_code, 401)
 
         r_human = req(
             "POST",

@@ -88,7 +88,6 @@ def test_doctor_warns_and_exits_zero_when_optional_deps_missing(
     assert "[WARN] Token:" in out
     assert "[PASS] Port:" in out
     assert "[WARN] LLM:" in out
-    assert "Dashboard:" in out
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits and chmod 600 hint only")

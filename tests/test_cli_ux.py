@@ -113,7 +113,7 @@ class TestCLIUX(unittest.TestCase):
         err_lines = [line for line in stderr.getvalue().splitlines() if line.strip()]
         self.assertEqual(len(err_lines), 1)
         self.assertIn("DESKGUARD_HUMAN_TOKEN", err_lines[0])
-        self.assertIn("SOC dashboard", err_lines[0])
+        self.assertIn("Cannot approve via CLI", err_lines[0])
 
     def test_mcp_client_confirm_action_never_sends_agent_token(self) -> None:
         client = MCPClient("http://127.0.0.1:8800/mcp", self.agent_token)
@@ -214,7 +214,7 @@ class TestCLIUX(unittest.TestCase):
         self.assertEqual([auth for name, auth in seen_auth if name == "confirm_action"], [])
         err = stderr.getvalue()
         self.assertIn("DESKGUARD_HUMAN_TOKEN", err)
-        self.assertIn("SOC dashboard", err)
+        self.assertIn("Cannot approve via CLI", err)
 
     # ── 2. In-process ASGI fallback notice ───────────────────────────────────
     def test_in_process_fallback_notice_on_unreachable_health(self) -> None:

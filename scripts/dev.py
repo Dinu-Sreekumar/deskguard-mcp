@@ -19,7 +19,6 @@ VENV_DIR = ROOT / ".venv"
 BIN_DIR = VENV_DIR / ("Scripts" if os.name == "nt" else "bin")
 EXE_SUFFIX = ".exe" if os.name == "nt" else ""
 DEMO_DIR = ROOT / ".demo"
-DASHBOARD_DIR = ROOT / "dashboard"
 
 
 def _venv_exe(name: str, fallback: str | None = None) -> str:
@@ -76,11 +75,6 @@ def cmd_install(_args: list[str]) -> int:
         rc = _run([pip_exe, "install", *packages])
         if rc != 0:
             return rc
-
-    npm = shutil.which("npm")
-    if npm and DASHBOARD_DIR.is_dir():
-        return _run([npm, "ci"], cwd=DASHBOARD_DIR)
-    print("npm not found; skipping dashboard dependencies (install Node.js 20+ to build dashboard).")
     return 0
 
 
@@ -103,8 +97,7 @@ def cmd_demo(args: list[str]) -> int:
         "if not entries else None; "
         "tok = cfg.resolve_bearer_token(auto_create_for_loopback=True); "
         "print('Demo DB ready in .demo/ (offline mock mode).'); "
-        "print('Bearer token:', tok); "
-        "print('Start dashboard in another shell: cd dashboard && npm run dev')"
+        "print('Bearer token:', tok)"
     )
     rc = _run([py_exe, "-c", seed_code], env=env)
     if rc != 0:
@@ -126,27 +119,16 @@ def cmd_audit_verify(args: list[str]) -> int:
 
 def cmd_test(args: list[str]) -> int:
     pytest_args = args if args else ["-v"]
-    rc = _run([_venv_exe("pytest"), *pytest_args])
-    if rc != 0:
-        return rc
-    npm = shutil.which("npm")
-    npx = shutil.which("npx")
-    if npm and npx and DASHBOARD_DIR.is_dir():
-        rc = _run([npx, "tsc", "--noEmit"], cwd=DASHBOARD_DIR)
-        if rc != 0:
-            return rc
-        return _run([npm, "run", "build"], cwd=DASHBOARD_DIR)
-    print("npm/npx not found; skipping dashboard typecheck & build.")
-    return 0
+    return _run([_venv_exe("pytest"), *pytest_args])
 
 
 def cmd_clean(_args: list[str]) -> int:
-    for target in (ROOT / ".pytest_cache", DASHBOARD_DIR / "dist", DEMO_DIR):
+    for target in (ROOT / ".pytest_cache", DEMO_DIR):
         if target.exists():
             shutil.rmtree(target, ignore_errors=True)
     for pattern in ("__pycache__", "*.egg-info"):
         for path in list(ROOT.rglob(pattern)):
-            if path.is_dir() and VENV_DIR not in path.parents and (DASHBOARD_DIR / "node_modules") not in path.parents:
+            if path.is_dir() and VENV_DIR not in path.parents:
                 shutil.rmtree(path, ignore_errors=True)
     return 0
 

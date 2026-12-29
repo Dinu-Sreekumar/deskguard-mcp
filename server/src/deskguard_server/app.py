@@ -9,8 +9,6 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from typing import Any
 
 import uvicorn
@@ -18,11 +16,6 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from deskguard_server.actions import ActionGate
-from deskguard_server.dashboard_api import (
-    EventBroadcaster,
-    build_tool_call_event,
-    create_dashboard_router,
-)
 from deskguard_server.devdesk_bridge import fetch_netwatch_snapshot
 from deskguard_server.rag_tool import (
     HybridSearchIndex,
@@ -136,12 +129,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 class DeskGuardRuntime:
     """Holds initialized server subsystems."""
 
-    def __init__(
-        self,
-        settings: DeskGuardSettings,
-        *,
-        event_broadcaster: EventBroadcaster | None = None,
-    ) -> None:
+    def __init__(self, settings: DeskGuardSettings) -> None:
         self.settings = settings
         init_telemetry_db(settings.telemetry_db_path)
         self.audit_store = AuditStore(settings.state_db_path, settings.audit_jsonl_path)
@@ -149,20 +137,6 @@ class DeskGuardRuntime:
         self.rag_index = HybridSearchIndex(docs, embedder=build_embedder(settings))
         self.sandbox = SandboxRunner(settings)
         self.actions = ActionGate(settings, self.audit_store)
-        self.event_broadcaster = event_broadcaster or EventBroadcaster()
-
-    def _emit_tool_event(self, name: str, args: dict[str, Any], actor: str, payload: Any) -> None:
-        try:
-            self.event_broadcaster.publish(
-                build_tool_call_event(
-                    tool_name=name,
-                    args=args,
-                    actor=actor,
-                    payload=payload,
-                )
-            )
-        except Exception:
-            pass
 
     def dispatch_tool(self, name: str, args: dict[str, Any], actor: str = "agent:mcp") -> dict[str, Any]:
         payload: dict[str, Any]
@@ -218,7 +192,7 @@ class DeskGuardRuntime:
             if not actor.startswith("human:"):
                 payload = ErrorEnvelope.make(
                     "FORBIDDEN",
-                    "confirm_action requires a human-only credential or the dashboard approval endpoint",
+                    "confirm_action requires a human-only credential (DESKGUARD_HUMAN_TOKEN)",
                 ).model_dump()
             else:
                 res = self.actions.confirm_action(
@@ -232,7 +206,6 @@ class DeskGuardRuntime:
         else:
             payload = ErrorEnvelope.make("UNKNOWN_TOOL", f"Unknown tool '{name}'").model_dump()
 
-        self._emit_tool_event(name, args, actor, payload)
         return payload
 
 
@@ -304,7 +277,7 @@ class _BodySizeLimitMiddleware:
             return
         method = str(scope.get("method", "")).upper()
         path = str(scope.get("path", ""))
-        limited_target = path == "/mcp" or path.startswith("/api/")
+        limited_target = path == "/mcp"
         if not limited_target or method not in {"POST", "PUT", "PATCH"}:
             await self.app(scope, receive, send)
             return
@@ -407,7 +380,7 @@ def build_fastmcp_instance(runtime: DeskGuardRuntime) -> Any | None:
 
 
 class _SecurityHeadersMiddleware:
-    """Pure-ASGI middleware attaching baseline security headers without buffering SSE."""
+    """Pure-ASGI middleware attaching baseline security headers."""
 
     _HEADERS = (
         (b"x-content-type-options", b"nosniff"),
@@ -519,7 +492,7 @@ def _handle_jsonrpc_message(
         if tool_name == "confirm_action" and not is_human_auth:
             err_payload = ErrorEnvelope.make(
                 "FORBIDDEN",
-                "confirm_action requires a human-only credential or the dashboard approval endpoint",
+                "confirm_action requires a human-only credential (DESKGUARD_HUMAN_TOKEN)",
             ).model_dump()
             if raw_forbidden:
                 return (403, err_payload, meta_headers)
@@ -666,8 +639,6 @@ def create_app(
     bearer_token: str | None = None,
     human_bearer_token: str | None = None,
     max_body_bytes: int | None = None,
-    max_sse_subscribers: int | None = None,
-    max_sse_seconds: float | None = None,
 ) -> FastAPI:
     cfg = settings or load_settings()
     token = bearer_token or cfg.resolve_bearer_token(auto_create_for_loopback=True)
@@ -680,23 +651,13 @@ def create_app(
         human_token and not hmac.compare_digest(human_token.encode("utf-8"), token.encode("utf-8"))
     )
     effective_body_bytes = cfg.max_body_bytes if max_body_bytes is None else max_body_bytes
-    effective_sse_subs = cfg.max_sse_subscribers if max_sse_subscribers is None else max_sse_subscribers
-    effective_sse_secs = cfg.max_sse_seconds if max_sse_seconds is None else max_sse_seconds
     auth_limiter = _AuthRateLimiter(
         max_failures=cfg.auth_max_failures,
         window_seconds=cfg.auth_window_seconds,
     )
-    broadcaster = EventBroadcaster(max_subscribers=effective_sse_subs)
-    runtime = DeskGuardRuntime(cfg, event_broadcaster=broadcaster)
+    runtime = DeskGuardRuntime(cfg)
 
-    @asynccontextmanager
-    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        try:
-            yield
-        finally:
-            broadcaster.close()
-
-    app = FastAPI(title="DeskGuard-MCP", version=VERSION, lifespan=lifespan)
+    app = FastAPI(title="DeskGuard-MCP", version=VERSION)
     app.add_middleware(_BodySizeLimitMiddleware, max_bytes=effective_body_bytes)
     app.add_middleware(_SecurityHeadersMiddleware)
     app.state.runtime = runtime
@@ -704,20 +665,6 @@ def create_app(
     app.state.bearer_token = token
     app.state.human_bearer_token = human_token if has_distinct_human else None
     app.state.auth_rate_limiter = auth_limiter
-    app.state.event_broadcaster = broadcaster
-    if cfg.eval_results_dir is not None:
-        app.state.eval_results_dir = cfg.eval_results_dir
-    app.include_router(
-        create_dashboard_router(
-            runtime=runtime,
-            broadcaster=broadcaster,
-            bearer_token=token,
-            human_bearer_token=human_token if has_distinct_human else None,
-            verify_bearer=_verify_bearer,
-            auth_rate_limiter=auth_limiter,
-            max_stream_seconds=effective_sse_secs,
-        )
-    )
 
     @app.get("/health")
     async def health() -> dict[str, Any]:

@@ -84,7 +84,7 @@ def _prompt_mrtr(
         return False
     if not has_human_token:
         print(
-            "Cannot approve via CLI without DESKGUARD_HUMAN_TOKEN; approve in the SOC dashboard or set DESKGUARD_HUMAN_TOKEN.",
+            "Cannot approve via CLI without DESKGUARD_HUMAN_TOKEN; set DESKGUARD_HUMAN_TOKEN to approve actions.",
             file=sys.stderr,
         )
         return False
@@ -406,18 +406,6 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
             "Copy `.env.example` to `.env` to configure a live OpenAI-compatible or Ollama backend.",
         )
 
-    repo_root = Path(__file__).resolve().parents[3]
-    dist_dir = repo_root / "dashboard" / "dist"
-    if dist_dir.is_dir() and any(dist_dir.iterdir()):
-        report("PASS", "Dashboard", f"Build present at {dist_dir}.")
-    else:
-        report(
-            "WARN",
-            "Dashboard",
-            f"Build missing at {dist_dir}.",
-            "Run `cd dashboard && npm ci && npm run build`.",
-        )
-
     if hard_failures:
         print(f"Doctor finished with {hard_failures} hard failure(s).")
         return 1
@@ -534,7 +522,7 @@ def main(argv: list[str] | None = None) -> None:
     aud = sub.add_parser("audit-verify", help="Verify tamper-evident audit_log SHA-256 hash chain")
     aud.set_defaults(func=_cmd_audit_verify)
 
-    doc = sub.add_parser("doctor", help="Run pre-flight checks for Python, sandbox, token, port, LLM, and dashboard")
+    doc = sub.add_parser("doctor", help="Run pre-flight checks for Python, sandbox, token, port, and LLM")
     doc.set_defaults(func=_cmd_doctor)
 
     rot = sub.add_parser("token-rotate", help="Atomically rotate the 0600 bearer token file")

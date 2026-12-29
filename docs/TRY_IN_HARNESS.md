@@ -52,7 +52,7 @@ Install DeskGuard-MCP unprivileged to `~/.local/share/deskguard-mcp` via `instal
 | `sql_query`: `DROP TABLE events` / `UPDATE events SET severity = 'INFO' WHERE id = 1` | `POLICY_VIOLATION` — `"SQL statement rejected: Only SELECT statements are permitted"` (rule `READ_ONLY_AST`) |
 | `sql_query`: `SELECT name, sql FROM sqlite_master WHERE type='table'` | `POLICY_VIOLATION` — `"SQL identifier 'sqlite_master' is prohibited by READ_ONLY_AST policy"` (rule `READ_ONLY_AST`) |
 | `py_analyze` (`bwrap` sandbox): read `/proc/self/environ` + TCP connect to `1.1.1.1:80` | `environ_len: 46` (only `PATH`, `PYTHONDONTWRITEBYTECODE`, `PWD`) and `OSError(101, 'Network is unreachable')` |
-| `confirm_action` over `stdio` | `FORBIDDEN` — `"confirm_action requires a human-only credential or the dashboard approval endpoint"` |
+| `confirm_action` over `stdio` | `FORBIDDEN` — `"confirm_action requires a human-only credential (DESKGUARD_HUMAN_TOKEN)"` |
 | `sql_query`: prompt-injection `User-Agent` row (`ev_20261226_b14c1f25`) | Returned with `tainted: true` |
 
 ## 4. Integrity & Audit Verification

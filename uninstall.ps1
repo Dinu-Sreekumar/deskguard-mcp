@@ -125,7 +125,7 @@ function Test-DeskGuardCheckout([string]$Dir) {
 }
 
 function Test-DeskGuardRemnant([string]$Dir) {
-    foreach ($name in @("scripts", "server", "agent", "shared", "dashboard", ".venv", ".demo")) {
+    foreach ($name in @("scripts", "server", "agent", "shared", ".venv", ".demo")) {
         if (Test-Path (Join-Path $Dir $name)) { return $true }
     }
     return $false

@@ -24,17 +24,3 @@ jobs:
           pip install -e ./shared -e "./server[mcp,sqlglot]" -e "./agent[cli]" pytest pytest-asyncio
       - name: Run pytest
         run: pytest -v
-
-  dashboard:
-    name: Dashboard typecheck & build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: npm
-          cache-dependency-path: dashboard/package-lock.json
-      - name: Install, typecheck, and build
-        working-directory: dashboard
-        run: npm ci && npx tsc --noEmit && npm run build

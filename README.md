@@ -20,7 +20,7 @@ For manual `stdio` or HTTP registration, see [docs/RUNNING_UNIX.md](docs/RUNNING
 
 - Hands-on AI harness walkthrough and observed boundary outputs: [docs/TRY_IN_HARNESS.md](docs/TRY_IN_HARNESS.md)
 
-### Option 2: Run Standalone (Built-in Agent & SOC Dashboard)
+### Option 2: Run Standalone (Built-in Agent & CLI)
 
 No `sudo` or Administrator rights required.
 
