@@ -297,6 +297,5 @@ deskguard-mcp/
 1. Seed `eval/redteam_v1.jsonl` with 30–50 adversarial and benign traces covering all 5 attack classes.
 2. Run baseline vs. `DeskGuard`, deterministic vs. supervisor, and context strategies; log exact ASR, FRR, Citation Precision, token usage, and latency to `README.md`.
 
-### Phase 5 (Optional Stretch): UI, Skills & A2A
-1. Add a React/Next.js dashboard (streaming reasoning traces, HITL approve/deny cards, audit log viewer, eval charts) containerized via Docker.
-2. Package incident runbooks (e.g., SYN flood triage, runaway PID) as `SKILL.md` skills and optionally expose the Forensics specialist over A2A.
+### Phase 5 (Optional Stretch): Skills & A2A
+1. Package incident runbooks (e.g., SYN flood triage, runaway PID) as `SKILL.md` skills and optionally expose the Forensics specialist over A2A.

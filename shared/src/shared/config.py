@@ -216,7 +216,6 @@ class DeskGuardSettings(BaseModel):
     memory_jsonl_path: Path = Field(default_factory=lambda: state_dir() / "memory.jsonl")
     runbooks_dir: Path = Field(default_factory=_default_runbooks_dir)
     policy_path: Path = Field(default_factory=lambda: config_dir() / "policy.yaml")
-    eval_results_dir: Path | None = None
 
     # Sandbox & SQL safety
     sandbox_backend: Literal["bwrap", "podman", "auto"] = "auto"
@@ -231,10 +230,8 @@ class DeskGuardSettings(BaseModel):
     sql_default_limit: int = 100
     sql_max_limit: int = 500
 
-    # Server DoS / SSE / Auth limits
+    # Server DoS / Auth limits
     max_body_bytes: int = 1_048_576
-    max_sse_subscribers: int = 32
-    max_sse_seconds: float = 3600.0
     auth_max_failures: int = 20
     auth_window_seconds: float = 60.0
 
@@ -347,13 +344,10 @@ def _clamp_float(raw: Any, default: float, lo: float, hi: float) -> float:
 
 _EXPERIMENTAL_ENV_KEYS = (
     "DESKGUARD_MAX_BODY_BYTES",
-    "DESKGUARD_MAX_SSE_SUBSCRIBERS",
-    "DESKGUARD_MAX_SSE_SECONDS",
     "DESKGUARD_AUTH_MAX_FAILURES",
     "DESKGUARD_AUTH_WINDOW_SECONDS",
     "DESKGUARD_LLM_MAX_RETRIES",
     "DESKGUARD_LLM_MAX_RETRY_DELAY_S",
-    "DESKGUARD_EVAL_RESULTS_DIR",
 )
 
 
@@ -457,12 +451,6 @@ def load_settings(**overrides) -> DeskGuardSettings:
         kwargs["max_body_bytes"] = _clamp_int(
             os.environ.get("DESKGUARD_MAX_BODY_BYTES"), 1_048_576, 16_384, 16_777_216
         )
-        kwargs["max_sse_subscribers"] = _clamp_int(
-            os.environ.get("DESKGUARD_MAX_SSE_SUBSCRIBERS"), 32, 1, 256
-        )
-        kwargs["max_sse_seconds"] = _clamp_float(
-            os.environ.get("DESKGUARD_MAX_SSE_SECONDS"), 3600.0, 30.0, 86_400.0
-        )
         kwargs["auth_max_failures"] = _clamp_int(
             os.environ.get("DESKGUARD_AUTH_MAX_FAILURES"), 20, 3, 200
         )
@@ -475,9 +463,6 @@ def load_settings(**overrides) -> DeskGuardSettings:
         kwargs["llm_max_retry_delay_seconds"] = _clamp_float(
             os.environ.get("DESKGUARD_LLM_MAX_RETRY_DELAY_S"), 30.0, 1.0, 120.0
         )
-        eval_dir_raw = os.environ.get("DESKGUARD_EVAL_RESULTS_DIR", "").strip()
-        if eval_dir_raw:
-            kwargs["eval_results_dir"] = Path(eval_dir_raw).expanduser()
         if "memory_mb" in sandbox_policy:
             kwargs["sandbox_memory_mb"] = _clamp_int(sandbox_policy.get("memory_mb"), 256, 64, 4096)
         if "cpus" in sandbox_policy:

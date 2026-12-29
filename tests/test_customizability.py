@@ -66,26 +66,20 @@ def test_experimental_overrides_ignored_by_default_and_clamped_when_enabled(
     monkeypatch.setenv("DESKGUARD_POLICY_PATH", str(policy_file))
     monkeypatch.delenv("DESKGUARD_EXPERIMENTAL_OVERRIDES", raising=False)
     monkeypatch.setenv("DESKGUARD_MAX_BODY_BYTES", "999999999")
-    monkeypatch.setenv("DESKGUARD_MAX_SSE_SUBSCRIBERS", "0")
-    monkeypatch.setenv("DESKGUARD_MAX_SSE_SECONDS", "999999")
     monkeypatch.setenv("DESKGUARD_AUTH_MAX_FAILURES", "1")
     monkeypatch.setenv("DESKGUARD_AUTH_WINDOW_SECONDS", "1")
     monkeypatch.setenv("DESKGUARD_LLM_MAX_RETRIES", "50")
     monkeypatch.setenv("DESKGUARD_LLM_MAX_RETRY_DELAY_S", "500")
-    monkeypatch.setenv("DESKGUARD_EVAL_RESULTS_DIR", str(tmp_path / "custom_eval"))
 
     with pytest.warns(UserWarning, match="Experimental overrides ignored"):
         cfg_off = load_settings()
 
     assert cfg_off.experimental_overrides_enabled is False
     assert cfg_off.max_body_bytes == 1_048_576
-    assert cfg_off.max_sse_subscribers == 32
-    assert cfg_off.max_sse_seconds == 3600.0
     assert cfg_off.auth_max_failures == 20
     assert cfg_off.auth_window_seconds == 60.0
     assert cfg_off.llm_max_retries == 6
     assert cfg_off.llm_max_retry_delay_seconds == 30.0
-    assert cfg_off.eval_results_dir is None
     assert cfg_off.sandbox_memory_mb == 256
     assert cfg_off.sandbox_cpus == 1
     assert cfg_off.sandbox_pids_limit == 32
@@ -96,13 +90,10 @@ def test_experimental_overrides_ignored_by_default_and_clamped_when_enabled(
     cfg_on = load_settings()
     assert cfg_on.experimental_overrides_enabled is True
     assert cfg_on.max_body_bytes == 16_777_216
-    assert cfg_on.max_sse_subscribers == 1
-    assert cfg_on.max_sse_seconds == 86_400.0
     assert cfg_on.auth_max_failures == 3
     assert cfg_on.auth_window_seconds == 5.0
     assert cfg_on.llm_max_retries == 12
     assert cfg_on.llm_max_retry_delay_seconds == 120.0
-    assert cfg_on.eval_results_dir == tmp_path / "custom_eval"
     assert cfg_on.sandbox_memory_mb == 4096
     assert cfg_on.sandbox_cpus == 8
     assert cfg_on.sandbox_pids_limit == 8
